@@ -1,0 +1,181 @@
+import argparse
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from robot_rt import Linux, apply, create_plan, rollback, verify
+from rt_state import Journal, TuningError
+
+
+class SimulatedHost(Linux):
+    def __init__(self, root):
+        super().__init__(root / 'sys', root / 'proc')
+        self.cpu_a, self.cpu_b, self.cpu_c = 4, 5, 6
+        self.irq_cpu = self.cpu_c
+        self.routed = False
+        self.values = {'rx-usecs': '3', 'adaptive-rx': 'on'}
+        self.napi_original = {'name': 'napi-ecat0', 'start_time': 1, 'cpus': [self.cpu_c],
+                              'policy': os.SCHED_OTHER, 'priority': 0}
+        self.napi_thread = self.napi_original.copy()
+        self.put(self.cpu_root / 'online', f'{self.cpu_a},{self.cpu_b},{self.cpu_c}')
+        self.put(self.sys / 'bus/event_source/devices/cpu_core/cpus',
+                 f'{self.cpu_a},{self.cpu_b},{self.cpu_c}')
+        for cpu, siblings in [(self.cpu_a, f'{self.cpu_a},{self.cpu_b}'),
+                              (self.cpu_b, f'{self.cpu_a},{self.cpu_b}'), (self.cpu_c, str(self.cpu_c))]:
+            self.put(self.cpu_root / f'cpu{cpu}/topology/core_cpus_list', siblings)
+        self.put(self.cpu_root / 'intel_pstate/no_turbo', '0')
+        self.governor = self.cpu_root / 'cpufreq/policy0/scaling_governor'
+        self.put(self.governor.parent / 'related_cpus', f'{self.cpu_a} {self.cpu_b} {self.cpu_c}')
+        self.put(self.governor.parent / 'scaling_available_governors', 'powersave performance')
+        self.put(self.governor, 'powersave')
+        net = self.net_dir('ecat0')
+        self.put(net / 'ifindex', '7')
+        self.put(net / 'device/msi_irqs/41', 'msix')
+        self.put(net / 'threaded', '0')
+        self.put(self.irq_affinity(41), str(self.cpu_c))
+
+    @staticmethod
+    def put(path, value):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(value + '\n')
+
+    def kernel(self):
+        return {'release': 'simulated', 'wsl': False, 'preempt_rt': True}
+
+    def irq_affinity(self, irq, effective=False):
+        return super().irq_affinity(irq, False)
+
+    def coalesce(self, iface):
+        return self.values.copy()
+
+    def set_coalesce(self, iface, values):
+        self.values.update(values)
+
+    def routes(self, iface):
+        return ['default'] if self.routed else []
+
+    def legacy_service_running(self):
+        return False
+
+    def napi(self, iface):
+        return {42: self.napi_thread['name']} if (
+            self.net_dir(iface) / 'threaded').read_text().strip() == '1' else {}
+
+    def task_names(self):
+        return {41: 'irq/41-ecat0', **self.napi('ecat0')}
+
+    def task_info(self, tid):
+        if tid == 41:
+            return {'name': 'irq/41-ecat0', 'start_time': 2, 'cpus': [self.irq_cpu],
+                    'policy': os.SCHED_FIFO, 'priority': 50}
+        if tid in self.napi('ecat0'):
+            return self.napi_thread.copy()
+        return None
+
+    def set_task(self, tid, settings):
+        self.napi_thread = settings.copy()
+
+
+class LifecycleTest(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        self.host = SimulatedHost(root)
+        self.journal = Journal(root / 'state', root / 'log/audit.jsonl')
+        self.journal.directory.mkdir()
+        affinity = patch('robot_rt.os.sched_getaffinity', return_value={4, 5, 6})
+        affinity.start()
+        self.addCleanup(affinity.stop)
+
+    def plan(self, layout='split'):
+        return create_plan(self.host, argparse.Namespace(
+            iface='ecat0', layout=layout, soem_cpu=None, net_cpu=None, soem_priority=40,
+            napi_priority=None, irqbalance_configured=False, keep_turbo=False,
+            keep_governor=False, keep_coalesce=False))
+
+    def test_split_skips_smt_sibling_and_rolls_back(self):
+        plan = self.plan()
+        self.assertEqual(plan['soem']['thread_cpu'], self.host.cpu_a)
+        self.assertEqual(plan['net_cpu'], self.host.cpu_c)
+        result = apply(self.host, self.journal, plan)
+        self.assertEqual(result['configuration'], '通过')
+        state = self.journal.load()
+        self.assertEqual(self.host.napi_thread['priority'], 90)
+        self.assertEqual(self.host.governor.read_text().strip(), 'performance')
+        self.assertEqual(verify(self.host, state)['soem'], plan['soem'])
+        rollback(self.host, self.journal, state)
+        self.assertEqual(self.host.governor.read_text().strip(), 'powersave')
+        self.assertEqual(self.host.values, {'rx-usecs': '3', 'adaptive-rx': 'on'})
+        self.assertFalse(self.journal.path.exists())
+        self.assertIsNone(self.journal.load())
+        records = self.journal.history(100)
+        self.assertEqual({record['transaction'] for record in records}, {result['transaction']})
+        self.assertIn('apply_completed', [record['event'] for record in records])
+        self.assertEqual(records[-1]['event'], 'rollback_completed')
+        first_change = next(record for record in records if record['event'] == 'change_started')
+        self.assertIn('before', first_change)
+        self.assertIn('requested', first_change)
+
+    def test_shared_rolls_back_on_effective_affinity_mismatch(self):
+        original = self.host.irq_affinity
+        stale = self.host.proc / 'effective'
+        self.host.put(stale, str(self.host.cpu_c))
+        self.host.irq_affinity = lambda irq, effective=False: stale if effective else original(irq)
+        plan = self.plan('shared')
+        self.assertEqual(plan['soem']['thread_cpu'], plan['net_cpu'])
+        with patch('robot_rt.time.monotonic', side_effect=[0, 0, 3]):
+            with self.assertRaisesRegex(TuningError, '已回滚.*有效亲和性'):
+                apply(self.host, self.journal, plan)
+        self.assertEqual(original(41).read_text().strip(), str(self.host.cpu_c))
+        self.assertEqual(self.host.napi_thread, self.host.napi_original)
+        self.assertEqual(self.host.net('ecat0')['threaded'], '0')
+        self.assertEqual(self.host.governor.read_text().strip(), 'powersave')
+        self.assertFalse(self.journal.path.exists())
+        events = [record['event'] for record in self.journal.history(100)]
+        self.assertIn('apply_failed', events)
+        self.assertEqual(events[-1], 'rollback_completed')
+
+    def test_routed_iface_blocks_changes(self):
+        self.host.routed = True
+        plan = self.plan('shared')
+        with self.assertRaisesRegex(TuningError, '承载 IP 路由'):
+            apply(self.host, self.journal, plan)
+        self.assertEqual(self.host.net('ecat0')['threaded'], '0')
+        self.assertFalse(self.journal.path.exists())
+
+    def test_partial_napi_update_can_be_restored(self):
+        set_task = self.host.set_task
+
+        def fail_after_affinity(tid, settings):
+            if settings['policy'] == os.SCHED_FIFO:
+                self.host.napi_thread['cpus'] = settings['cpus']
+                raise PermissionError('调度设置失败')
+            set_task(tid, settings)
+
+        self.host.set_task = fail_after_affinity
+        with self.assertRaisesRegex(TuningError, '已回滚'):
+            apply(self.host, self.journal, self.plan('shared'))
+        self.assertEqual(self.host.napi_thread, self.host.napi_original)
+        self.assertFalse(self.journal.path.exists())
+
+    def test_unwritable_audit_blocks_system_changes(self):
+        with patch.object(self.journal, 'event', side_effect=PermissionError('无法写日志')):
+            with self.assertRaises(PermissionError):
+                apply(self.host, self.journal, self.plan('shared'))
+        self.assertEqual(self.host.net('ecat0')['threaded'], '0')
+        self.assertIsNone(self.journal.load())
+
+    def test_rollback_recovers_even_if_audit_unavailable(self):
+        apply(self.host, self.journal, self.plan('shared'))
+        with patch.object(self.journal, 'event', side_effect=OSError('磁盘已满')):
+            with self.assertRaisesRegex(TuningError, '主机配置已恢复'):
+                rollback(self.host, self.journal, self.journal.load())
+        self.assertEqual(self.host.net('ecat0')['threaded'], '0')
+        self.assertIsNone(self.journal.load())
+
+
+if __name__ == '__main__':
+    unittest.main()

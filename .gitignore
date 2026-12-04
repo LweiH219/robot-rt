@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+.venv/
+*.log
+
+# The original troubleshooting transcript contains access credentials.
+/X86主机实时性优化记录.md
