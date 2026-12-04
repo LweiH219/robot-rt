@@ -30,7 +30,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v
 
 ## 在 MiniPC 上部署
 
-先用 `probe` 核对目标主机。下例使用记录中 M9 PRO 的 `enp2s0`、CPU4 和 CPU6。菜单默认勾选全部五项优化，输入编号切换，`a` 全选，`n` 全清，回车预览，`q` 退出。确认前可以看到原值、目标值、写入位置及 SOEM 建议配置。开机应用在预览后单独选择并确认。
+先用 `probe` 核对目标主机。下例使用记录中 M9 PRO 的 `enp2s0`、CPU4 和 CPU6。菜单打开时只读探测，逐项显示「已符合」「待调整」或「无法核验」。五项默认勾选，`[x]` 表示纳入方案，已符合的设置在应用时会跳过。输入编号切换，`a` 全选，`n` 全清，回车刷新并预览，`q` 退出。预览显示原值、目标值、写入位置和 SOEM 建议配置。开机应用在预览后单独选择并确认。
 
 ```bash
 sudo python3 robot_rt.py menu --iface enp2s0 --layout split --soem-cpu 4 --net-cpu 6

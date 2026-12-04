@@ -1,6 +1,8 @@
 """Render plans and provide the interactive terminal menu."""
 
+from argparse import Namespace
 import json
+import subprocess
 import sys
 
 from .changes import change_label
@@ -86,11 +88,20 @@ def interactive(host, boot_paths, args):
         raise TuningError('交互菜单需要终端；自动化请使用 plan、apply 和 boot-install')
     keys = [item.key for item in OPTIMIZATIONS]
     skipped = set(args.skip or ())
+    inspection_args = Namespace(**(vars(args) | {'skip': ()}))
+    try:
+        status = create_plan(host, inspection_args)['item_status']
+    except (OSError, TuningError, ValueError, subprocess.TimeoutExpired) as error:
+        print(f'当前无法完成优化项检查：{error}')
+        status = {}
     while True:
         print(f'\nRobot RT · {args.iface} · {args.layout}')
         for index, item in enumerate(OPTIMIZATIONS, 1):
             checked = ' ' if item.key in skipped else 'x'
-            print(f'  {index}. [{checked}] {item.label}')
+            state = status.get(item.key, {'status': '无法核验'})
+            print(f"  {index}. [{checked}] {item.label} · {state['status']}")
+            if 'reason' in state:
+                print(f"         {state['reason']}")
             print(f'         运行时写入 {item.writes}')
         print('\n输入编号切换，a 全选，n 全清，Enter 预览，q 退出')
         print('开机自启默认关闭，可在预览通过后单独启用。')
@@ -106,7 +117,12 @@ def interactive(host, boot_paths, args):
         elif not choice:
             print()
             args.skip = skipped
-            plan = create_plan(host, args)
+            try:
+                plan = create_plan(host, args)
+            except (OSError, TuningError, ValueError, subprocess.TimeoutExpired) as error:
+                print(f'无法生成预览：{error}')
+                continue
+            status.update(plan['item_status'])
             show_plan(plan)
             if plan['blockers']:
                 if input('\nEnter 返回调整，q 退出 > ').strip().lower() == 'q':

@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 from typing import Callable
 
+from .changes import matches
 from .linux import Linux, optional
 from .state import TuningError
 
@@ -84,10 +85,6 @@ def plan_irq(ctx):
     net = ctx.report['interface']
     if not net['irqs']:
         ctx.block('未发现该网口的 PCI MSI/MSI-X IRQ')
-    if set(net['device_interfaces']) - {ctx.args.iface}:
-        ctx.block('该 PCI 设备下存在其他网口，无法独立调整 MSI/MSI-X IRQ')
-    if net['irqbalance'] and not ctx.args.irqbalance_configured:
-        ctx.block('irqbalance 正在运行，请使其避开目标 IRQ 后使用 --irqbalance-configured')
     for irq, status in net['irq_status'].items():
         if status['requested'] is None or status['effective'] is None:
             ctx.block(f'IRQ {irq} 缺少可核验的亲和性接口')
@@ -165,6 +162,23 @@ OPTIMIZATIONS = (
 )
 
 
+def item_status(ctx, key, changes, blockers):
+    if blockers or not changes or any(change['current'] is None for change in changes):
+        return {'status': '无法核验', 'reason': blockers[0] if blockers else '缺少当前值'}
+    correct = all(matches(change, change['current'], change['after']) for change in changes)
+    net = ctx.report['interface']
+    if key == 'irq':
+        correct = correct and all(matches(change, net['irq_status'][change['irq']]['effective'], change['after'])
+                                  for change in changes)
+    elif key == 'napi' and correct:
+        threads = ctx.plan['napi_threads']
+        if not threads or len(threads) != len(net['napi']):
+            return {'status': '无法核验', 'reason': '已启用线程化，未读到完整的 NAPI 线程状态'}
+        expected = ([ctx.plan['net_cpu']], os.SCHED_FIFO, ctx.plan['napi_priority'])
+        correct = all((thread['cpus'], thread['policy'], thread['priority']) == expected for thread in threads)
+    return {'status': '已符合' if correct else '待调整'}
+
+
 def create_plan(host, args):
     report = probe(host, args.iface)
     net = report['interface']
@@ -176,7 +190,7 @@ def create_plan(host, args):
             'layout': args.layout, 'net_cpu': net_cpu, 'napi_priority': napi_priority,
             'soem': {'bus_name': args.iface, 'thread_cpu': soem_cpu,
                      'thread_priority': args.soem_priority}, 'blockers': [], 'warnings': [], 'changes': [],
-            'selected': [item.key for item in selected], 'napi_threads': []}
+            'selected': [item.key for item in selected], 'napi_threads': [], 'item_status': {}}
     ctx = Planning(host, args, report, plan)
     if not selected:
         ctx.block('至少选择一个优化项')
@@ -190,11 +204,20 @@ def create_plan(host, args):
         routes = host.routes(args.iface)
         if routes:
             ctx.block(f'网口承载 IP 路由 {", ".join(routes)}，请使用专用 EtherCAT 网口')
+    if 'irq' in plan['selected']:
+        if set(net['device_interfaces']) - {args.iface}:
+            ctx.block('该 PCI 设备下存在其他网口，无法独立调整 MSI/MSI-X IRQ')
+        if net['irqbalance'] and not args.irqbalance_configured:
+            ctx.block('irqbalance 正在运行，请使其避开目标 IRQ 后使用 --irqbalance-configured')
     if args.layout == 'shared' and {'irq', 'napi'} - set(plan['selected']):
         plan['warnings'].append('未同时启用 IRQ 和 NAPI 调优，SOEM 启动前请核对实际收包路径的 CPU 和优先级')
-    for item in selected:
-        item.configure(ctx)
     if 'napi' in plan['selected']:
         plan['napi_threads'] = [{'tid': tid, **info} for tid in net['napi']
                                 if (info := host.task_info(tid)) is not None]
+    for item in selected:
+        first_change = len(plan['changes'])
+        first_blocker = len(plan['blockers'])
+        item.configure(ctx)
+        plan['item_status'][item.key] = item_status(ctx, item.key, plan['changes'][first_change:],
+                                                   plan['blockers'][first_blocker:])
     return plan

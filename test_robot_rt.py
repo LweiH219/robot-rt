@@ -15,6 +15,7 @@ from robot_rt_tool.cli import main
 from robot_rt_tool.linux import LEGACY_UNIT_NAME, Linux
 from robot_rt_tool.optimizations import create_plan
 from robot_rt_tool.state import Journal, TuningError
+from robot_rt_tool.terminal import interactive
 from robot_rt_tool.transaction import apply, rollback, verify
 
 
@@ -240,6 +241,35 @@ class LifecycleTest(unittest.TestCase):
                 'rx-usecs': '3', 'rx-frames': '32', 'adaptive-rx': 'off'})
             ethtool.return_value = 'rx-usecs: 3\nrx-frames: n/a\n'
             self.assertEqual(Linux.coalesce(self.host, 'ecat0'), {'rx-usecs': '3'})
+
+    def test_first_menu_screen_reports_existing_settings_without_writing(self):
+        self.host.put(self.host.cpu_root / 'intel_pstate/no_turbo', '1')
+        self.host.put(self.host.net_dir('ecat0') / 'threaded', '1')
+        args = self.args(skip={'coalesce'})
+        args.json = False
+        with (patch('robot_rt_tool.terminal.sys.stdin.isatty', return_value=True),
+              patch('builtins.input', return_value='q'), redirect_stdout(StringIO()) as output):
+            self.assertEqual(interactive(self.host, {}, args), 0)
+        screen = output.getvalue()
+        self.assertIn('[x] EtherCAT IRQ 绑核 · 已符合', screen)
+        self.assertIn('[x] 关闭 Intel Turbo（全机） · 已符合', screen)
+        self.assertIn('[x] 设为 performance · 待调整', screen)
+        self.assertIn('[ ] 关闭 RX 中断合并 · 待调整', screen)
+        self.assertIn('[x] 启用 threaded NAPI 并绑核 · 待调整', screen)
+        self.assertEqual(self.host.governor.read_text().strip(), 'powersave')
+        self.assertEqual(self.host.napi_thread, self.host.napi_original)
+        self.assertIsNone(self.journal.load())
+
+    def test_menu_status_checks_effective_irq_affinity_and_napi_threads(self):
+        original = self.host.irq_affinity
+        stale = self.host.proc / 'effective'
+        self.host.put(stale, str(self.host.cpu_a))
+        self.host.irq_affinity = lambda irq, effective=False: stale if effective else original(irq)
+        self.host.put(self.host.net_dir('ecat0') / 'threaded', '1')
+        self.host.napi = lambda iface, names=None: {}
+        status = self.plan()['item_status']
+        self.assertEqual(status['irq']['status'], '待调整')
+        self.assertEqual(status['napi']['status'], '无法核验')
 
     def boot_installation(self, enable_fails=False, legacy_state='', stop_times_out=False):
         calls = []

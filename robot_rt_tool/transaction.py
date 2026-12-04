@@ -143,7 +143,8 @@ def apply(host, journal, plan, owner='manual'):
         raise TuningError(f'已有配置或未完成的操作，请先 verify 或 rollback（{journal.path}）')
     transaction = uuid4().hex
     # Preview values can be stale. Only execution settings belong in recovery state.
-    plan = {key: value for key, value in plan.items() if key not in {'blockers', 'warnings', 'napi_threads'}}
+    plan = {key: value for key, value in plan.items()
+            if key not in {'blockers', 'warnings', 'napi_threads', 'item_status'}}
     plan['changes'] = [{key: value for key, value in change.items() if key != 'current'}
                        for change in plan['changes']]
     state = {'id': transaction, 'boot_id': boot_id(), 'status': 'applying', 'owner': owner, 'plan': plan,
