@@ -1,12 +1,19 @@
 import argparse
+import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from robot_rt import Linux, apply, create_plan, rollback, verify
-from rt_state import Journal, TuningError
+from robot_rt_tool.boot import BootInstall, UNIT_NAME
+from robot_rt_tool.deploy import boot_apply, boot_rollback
+from robot_rt_tool.linux import Linux
+from robot_rt_tool.optimizations import create_plan
+from robot_rt_tool.state import Journal, TuningError
+from robot_rt_tool.transaction import apply, rollback, verify
 
 
 class SimulatedHost(Linux):
@@ -86,15 +93,19 @@ class LifecycleTest(unittest.TestCase):
         self.host = SimulatedHost(root)
         self.journal = Journal(root / 'state', root / 'log/audit.jsonl')
         self.journal.directory.mkdir()
-        affinity = patch('robot_rt.os.sched_getaffinity', return_value={4, 5, 6})
+        affinity = patch('robot_rt_tool.linux.os.sched_getaffinity', return_value={4, 5, 6})
         affinity.start()
         self.addCleanup(affinity.stop)
 
-    def plan(self, layout='split'):
-        return create_plan(self.host, argparse.Namespace(
+    def args(self, layout='split', **overrides):
+        options = dict(
             iface='ecat0', layout=layout, soem_cpu=None, net_cpu=None, soem_priority=40,
             napi_priority=None, irqbalance_configured=False, keep_turbo=False,
-            keep_governor=False, keep_coalesce=False))
+            keep_governor=False, keep_coalesce=False)
+        return argparse.Namespace(**(options | overrides))
+
+    def plan(self, layout='split', **overrides):
+        return create_plan(self.host, self.args(layout, **overrides))
 
     def test_split_skips_smt_sibling_and_rolls_back(self):
         plan = self.plan()
@@ -126,7 +137,7 @@ class LifecycleTest(unittest.TestCase):
         self.host.irq_affinity = lambda irq, effective=False: stale if effective else original(irq)
         plan = self.plan('shared')
         self.assertEqual(plan['soem']['thread_cpu'], plan['net_cpu'])
-        with patch('robot_rt.time.monotonic', side_effect=[0, 0, 3]):
+        with patch('robot_rt_tool.linux.time.monotonic', side_effect=[0, 0, 3]):
             with self.assertRaisesRegex(TuningError, '已回滚.*有效亲和性'):
                 apply(self.host, self.journal, plan)
         self.assertEqual(original(41).read_text().strip(), str(self.host.cpu_c))
@@ -175,6 +186,65 @@ class LifecycleTest(unittest.TestCase):
                 rollback(self.host, self.journal, self.journal.load())
         self.assertEqual(self.host.net('ecat0')['threaded'], '0')
         self.assertIsNone(self.journal.load())
+
+    def test_unchecked_items_are_not_applied_or_verified(self):
+        plan = self.plan('shared', keep_irq=True, keep_napi=True, keep_turbo=True, keep_coalesce=True)
+        self.assertEqual(plan['selected'], ['governor'])
+        self.assertEqual([change['item'] for change in plan['changes']], ['governor'])
+        self.assertEqual(apply(self.host, self.journal, plan)['irq_delivery']['status'], '未选择 IRQ 绑核')
+        self.assertEqual(self.host.irq_affinity(41).read_text().strip(), '6')
+        self.assertEqual(self.host.net('ecat0')['threaded'], '0')
+        self.assertEqual(self.host.values['rx-usecs'], '3')
+        self.assertEqual((self.host.cpu_root / 'intel_pstate/no_turbo').read_text().strip(), '0')
+
+    def boot_installation(self, enable_fails=False):
+        calls = []
+
+        def systemctl(*args):
+            calls.append(args)
+            if args == ('systemctl', 'enable', UNIT_NAME):
+                installation.enable_link.parent.mkdir(parents=True, exist_ok=True)
+                installation.enable_link.symlink_to(installation.unit)
+                if enable_fails:
+                    raise TuningError('模拟 enable 失败')
+            if args == ('systemctl', 'disable', UNIT_NAME):
+                installation.enable_link.unlink(missing_ok=True)
+
+        installation = BootInstall(systemctl, self.journal, self.journal.directory.parent / 'installation')
+        return installation, calls
+
+    def test_boot_install_replays_selection_and_remove_recovers(self):
+        installation, calls = self.boot_installation()
+        args = self.args('split', keep_turbo=True, keep_coalesce=True)
+        result = installation.install(create_plan(self.host, args), args)
+        self.assertTrue(result['enabled'])
+        self.assertIn(str(installation.entry), installation.unit.read_text())
+        installed = subprocess.run([sys.executable, '-B', str(installation.entry), '--help'],
+                                   cwd=installation.runtime, capture_output=True, text=True, check=True)
+        self.assertIn('boot-apply', installed.stdout)
+        self.assertNotIn(('systemctl', 'start', UNIT_NAME), calls)
+        profile = json.loads(installation.profile.read_text())
+        self.assertEqual(profile['selected'], ['irq', 'governor', 'napi'])
+        self.assertNotIn('irqs', profile)
+        self.assertEqual(boot_apply(self.host, self.journal, installation, installation.profile)['configuration'], '通过')
+        self.assertEqual(self.journal.load()['owner'], 'boot')
+        self.assertEqual(self.host.values['rx-usecs'], '3')
+        result = installation.remove(lambda: boot_rollback(self.host, self.journal))
+        self.assertFalse(result['enabled'])
+        self.assertFalse(installation.runtime.exists())
+        self.assertEqual(self.host.net('ecat0')['threaded'], '0')
+        self.assertIsNone(self.journal.load())
+
+    def test_failed_boot_enable_cleans_installed_files(self):
+        installation, calls = self.boot_installation(enable_fails=True)
+        args = self.args()
+        with self.assertRaisesRegex(TuningError, '模拟 enable 失败'):
+            installation.install(create_plan(self.host, args), args)
+        self.assertIn(('systemctl', 'disable', UNIT_NAME), calls)
+        for path in (installation.runtime, installation.profile, installation.unit, installation.enable_link):
+            self.assertFalse(path.exists())
+            self.assertFalse(path.is_symlink())
+        self.assertEqual(self.journal.history(1)[0]['event'], 'boot_install_failed')
 
 
 if __name__ == '__main__':

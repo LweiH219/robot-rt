@@ -22,9 +22,9 @@ class Journal:
         self.path = directory / 'state.json'
         self.audit_path = audit_path
 
-    def open_lock(self):
+    def open_lock(self, name='lock'):
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        stream = (self.directory / 'lock').open('a')
+        stream = (self.directory / name).open('a')
         try:
             fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
