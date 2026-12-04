@@ -51,6 +51,12 @@ def wait_for(check, message, seconds=2):
         time.sleep(0.05)
 
 
+def require_native(host):
+    kernel = host.kernel()
+    if kernel['wsl'] or not kernel['preempt_rt']:
+        raise TuningError('应用需要原生 PREEMPT_RT Linux')
+
+
 class Linux:
     def __init__(self, sysfs=Path('/sys'), proc=Path('/proc')):
         self.sys = sysfs
@@ -153,10 +159,16 @@ class Linux:
         os.sched_setaffinity(tid, settings['cpus'])
         os.sched_setscheduler(tid, settings['policy'], os.sched_param(settings['priority']))
 
-    def napi(self, iface):
+    def napi(self, iface, names=None):
         prefix = f'napi/{iface}-'
-        return {tid: name for tid, name in self.task_names().items()
+        names = self.task_names() if names is None else names
+        return {tid: name for tid, name in names.items()
                 if name.startswith(prefix) and name[len(prefix):].isdecimal()}
+
+    def irq_tasks(self, irq, names):
+        prefix = f'irq/{irq}-'
+        return [{'tid': tid, **info} for tid, name in names.items() if name.startswith(prefix)
+                if (info := self.task_info(tid)) is not None]
 
     def routes(self, iface):
         routes = []

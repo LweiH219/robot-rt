@@ -7,7 +7,6 @@ from pathlib import Path
 import subprocess
 from typing import Callable
 
-from .changes import read_change
 from .linux import Linux, optional
 from .state import TuningError
 
@@ -44,15 +43,8 @@ def choose_cpus(topology, layout, soem_cpu, net_cpu):
     raise TuningError('分核需要两个不同的物理核，无法自动选择时请指定 --soem-cpu 和 --net-cpu')
 
 
-def irq_status(host, irqs, names):
-    status = {}
-    for irq in irqs:
-        prefix = f'irq/{irq}-'
-        tasks = [{'tid': tid, **info} for tid, name in names.items() if name.startswith(prefix)
-                 if (info := host.task_info(tid)) is not None]
-        status[irq] = {'requested': optional(host.irq_affinity(irq)),
-                       'effective': optional(host.irq_affinity(irq, effective=True)), 'tasks': tasks}
-    return status
+def irq_priority_above(tasks, priority):
+    return any(task['policy'] == os.SCHED_FIFO and task['priority'] > priority for task in tasks)
 
 
 def probe(host, iface):
@@ -62,13 +54,16 @@ def probe(host, iface):
     if iface:
         net = host.net(iface)
         names = host.task_names()
-        report['interface'] = {'name': iface, **net, 'irq_status': irq_status(host, net['irqs'], names),
-                               'napi': host.napi(iface), 'irqbalance': 'irqbalance' in names.values()}
+        irq_status = {irq: {'requested': optional(host.irq_affinity(irq)),
+                            'effective': optional(host.irq_affinity(irq, effective=True)),
+                            'tasks': host.irq_tasks(irq, names)} for irq in net['irqs']}
+        report['interface'] = {'name': iface, **net, 'irq_status': irq_status,
+                               'napi': host.napi(iface, names), 'irqbalance': 'irqbalance' in names.values()}
     return report
 
 
-def file_change(path, value):
-    return {'kind': 'file', 'path': str(path), 'after': str(value)}
+def file_change(path, current, target):
+    return {'kind': 'file', 'path': str(path), 'current': current, 'after': target}
 
 
 @dataclass
@@ -96,25 +91,25 @@ def plan_irq(ctx):
     for irq, status in net['irq_status'].items():
         if status['requested'] is None or status['effective'] is None:
             ctx.block(f'IRQ {irq} 缺少可核验的亲和性接口')
-        if ctx.args.layout == 'shared' and not any(
-                task['policy'] == os.SCHED_FIFO and task['priority'] > ctx.args.soem_priority
-                for task in status['tasks']):
+        if ctx.args.layout == 'shared' and not irq_priority_above(status['tasks'], ctx.args.soem_priority):
             ctx.block(f'IRQ {irq} 没有发现优先级高于 SOEM 的 FIFO 线程')
-        ctx.add({'kind': 'irq', 'irq': irq, 'after': str(ctx.plan['net_cpu'])})
+        ctx.add({'kind': 'irq', 'irq': irq, 'after': str(ctx.plan['net_cpu']), 'current': status['requested']})
 
 
 def plan_napi(ctx):
     iface = ctx.args.iface
-    if ctx.report['interface']['threaded'] not in {'0', '1'} or len(f'napi/{iface}-') >= 15:
+    current = ctx.report['interface']['threaded']
+    if current not in {'0', '1'} or len(f'napi/{iface}-') >= 15:
         ctx.block('网卡不支持 threaded NAPI 或无法从线程名识别目标网口')
     if ctx.args.layout == 'shared' and ctx.plan['napi_priority'] <= ctx.args.soem_priority:
         ctx.block('同核布局要求 NAPI 优先级高于 SOEM')
-    ctx.add(file_change(ctx.host.net_dir(iface) / 'threaded', '1'))
+    ctx.add(file_change(ctx.host.net_dir(iface) / 'threaded', current, '1'))
 
 
 def plan_turbo(ctx):
-    if ctx.report['turbo_disabled'] in {'0', '1'}:
-        ctx.add(file_change(ctx.host.cpu_root / 'intel_pstate/no_turbo', '1'))
+    current = ctx.report['turbo_disabled']
+    if current in {'0', '1'}:
+        ctx.add(file_change(ctx.host.cpu_root / 'intel_pstate/no_turbo', current, '1'))
     else:
         ctx.block('没有可用的 Intel no_turbo 开关')
 
@@ -127,7 +122,7 @@ def plan_governor(ctx):
             covered.update(policy['cpus'])
             path = Path(policy['path'])
             if 'performance' in policy['available'] and policy['governor'] is not None:
-                ctx.add(file_change(path / 'scaling_governor', 'performance'))
+                ctx.add(file_change(path / 'scaling_governor', policy['governor'], 'performance'))
             else:
                 ctx.block(f'{path.name} 没有可用的 performance governor')
     if target - covered:
@@ -142,7 +137,7 @@ def plan_coalesce(ctx):
         target = {'rx-usecs': '0'}
         if 'adaptive-rx' in values:
             target['adaptive-rx'] = 'off'
-        ctx.add({'kind': 'coalesce', 'after': target})
+        ctx.add({'kind': 'coalesce', 'after': target, 'current': {key: values[key] for key in target}})
     except (OSError, TuningError, subprocess.TimeoutExpired) as error:
         ctx.block(f'无法读取 RX 中断合并: {error}')
 
@@ -172,7 +167,8 @@ def create_plan(host, args):
     net = report['interface']
     soem_cpu, net_cpu = choose_cpus(report['topology'], args.layout, args.soem_cpu, args.net_cpu)
     napi_priority = args.napi_priority or (45 if args.layout == 'shared' else 90)
-    selected = [item for item in OPTIMIZATIONS if not getattr(args, f'keep_{item.key}', False)]
+    skipped = set(args.skip or ())
+    selected = [item for item in OPTIMIZATIONS if item.key not in skipped]
     plan = {'iface': args.iface, 'ifindex': net['ifindex'], 'device': net['device'],
             'layout': args.layout, 'net_cpu': net_cpu, 'napi_priority': napi_priority,
             'soem': {'bus_name': args.iface, 'thread_cpu': soem_cpu,
@@ -194,11 +190,7 @@ def create_plan(host, args):
     if args.layout == 'shared' and {'irq', 'napi'} - set(plan['selected']):
         plan['warnings'].append('未同时启用 IRQ 和 NAPI 调优，SOEM 启动前请核对实际收包路径的 CPU 和优先级')
     for item in selected:
-        start = len(plan['changes'])
         item.configure(ctx)
-        for change in plan['changes'][start:]:
-            change['item'] = item.key
-            change['current'] = read_change(host, plan, change, optional_value=True)
     if 'napi' in plan['selected']:
         plan['napi_threads'] = [{'tid': tid, **info} for tid in net['napi']
                                 if (info := host.task_info(tid)) is not None]

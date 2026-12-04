@@ -1,13 +1,16 @@
 """Install a stable systemd entry point for an explicitly selected host profile."""
 
-from datetime import datetime, timezone
+import argparse
 import json
 import os
 from pathlib import Path
 import subprocess
 from uuid import uuid4
 
+from .linux import require_native, wait_for
+from .optimizations import OPTIMIZATIONS, create_plan
 from .state import TuningError
+from .transaction import apply, rollback
 
 
 UNIT_NAME = 'robot-rt-boot.service'
@@ -15,6 +18,11 @@ PACKAGE = Path(__file__).parent
 SOURCE_ROOT = PACKAGE.parent
 RUNTIME_FILES = (Path('robot_rt.py'), *(path.relative_to(SOURCE_ROOT)
                  for path in sorted(PACKAGE.glob('*.py'))))
+
+
+def require_systemd():
+    if not Path('/run/systemd/system').is_dir():
+        raise TuningError('开机部署需要正在运行的 systemd')
 
 
 class BootInstall:
@@ -59,7 +67,7 @@ class BootInstall:
         if any(path.exists() or path.is_symlink() for path in paths):
             raise TuningError('开机配置路径已存在，请先检查 boot-status 或执行 boot-remove')
         transaction = uuid4().hex
-        profile = {'version': 1, 'created': datetime.now(timezone.utc).isoformat(),
+        profile = {'version': 1,
                    'iface': plan['iface'], 'device': plan['device'], 'layout': plan['layout'],
                    'soem_cpu': plan['soem']['thread_cpu'], 'net_cpu': plan['net_cpu'],
                    'soem_priority': plan['soem']['thread_priority'], 'napi_priority': plan['napi_priority'],
@@ -88,7 +96,7 @@ class BootInstall:
                 for path in reversed(written):
                     path.unlink()
                 if runtime_created:
-                    self.remove_runtime()
+                    self.remove_runtime_dirs()
                 if written:
                     self.command('systemctl', 'daemon-reload')
                 self.journal.event('boot_install_failed', transaction, error=str(error))
@@ -107,16 +115,14 @@ class BootInstall:
             os.fsync(stream.fileno())
         self.journal.event('boot_file_written', transaction, path=str(path))
 
-    def remove_runtime(self):
-        for path in RUNTIME_FILES:
-            (self.runtime / path).unlink(missing_ok=True)
+    def remove_runtime_dirs(self):
         package = self.runtime / PACKAGE.name
         if package.is_dir():
             package.rmdir()
         if self.runtime.is_dir():
             self.runtime.rmdir()
 
-    def remove(self, recover):
+    def remove(self, host):
         transaction = uuid4().hex
         unit_exists = self.unit.exists() or self.unit.is_symlink()
         if unit_exists and (self.unit.is_symlink() or not self.unit.read_text().startswith(
@@ -137,15 +143,48 @@ class BootInstall:
             if unit_exists:
                 self.command('systemctl', 'stop', UNIT_NAME)
                 self.command('systemctl', 'disable', UNIT_NAME)
-            recover()
+            self.rollback(host)
             if self.enable_link.is_symlink():
                 self.enable_link.unlink()
             self.unit.unlink(missing_ok=True)
             self.command('systemctl', 'daemon-reload')
             self.profile.unlink(missing_ok=True)
-            self.remove_runtime()
+            for path in RUNTIME_FILES:
+                (self.runtime / path).unlink(missing_ok=True)
+            self.remove_runtime_dirs()
         except (OSError, TuningError, subprocess.TimeoutExpired, KeyboardInterrupt) as error:
             self.journal.event('boot_remove_failed', transaction, error=str(error))
             raise
         self.journal.event('boot_remove_completed', transaction, paths=self.paths())
         return {**self.status(), 'transaction': transaction}
+
+    def apply(self, host, path):
+        require_native(host)
+        if path != self.profile or path.is_symlink():
+            raise TuningError(f'请使用 {self.profile}')
+        profile = json.loads(path.read_text())
+        if profile.get('version') != 1:
+            raise TuningError('无法读取此版本的开机配置')
+        keys = {item.key for item in OPTIMIZATIONS}
+        selected = set(profile['selected'])
+        if selected - keys:
+            raise TuningError('开机配置包含未知优化项')
+        args = argparse.Namespace(**profile, skip=keys - selected)
+        net_dir = host.net_dir(args.iface)
+        wait_for(lambda: (net_dir / 'ifindex').is_file(), '开机时未发现目标网口', seconds=20)
+        if 'irq' in selected:
+            wait_for(lambda: host.net(args.iface)['irqs'],
+                     '开机时网卡未注册 MSI/MSI-X IRQ，请检查网口是否为 UP', seconds=10)
+        with self.journal.open_lock():
+            plan = create_plan(host, args)
+            if plan['device'] != profile['device']:
+                raise TuningError('目标网口的设备路径与已安装配置不符')
+            return apply(host, self.journal, plan, owner='boot')
+
+    def rollback(self, host):
+        with self.journal.open_lock():
+            state = self.journal.load()
+            if state is not None and state.get('owner') == 'boot':
+                rollback(host, self.journal, state)
+                return state['id']
+        return None

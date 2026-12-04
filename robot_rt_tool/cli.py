@@ -1,15 +1,15 @@
 """Command-line arguments and dispatch."""
 
 import argparse
+import os
 from pathlib import Path
 import signal
 import subprocess
 import sys
 
-from .boot import BootInstall
+from .boot import BootInstall, require_systemd
 from .changes import change_label
-from .deploy import boot_apply, boot_rollback, execute_apply, execute_boot_install, require_root
-from .linux import Linux, command
+from .linux import Linux, command, require_native
 from .optimizations import OPTIMIZATIONS, create_plan, probe
 from .state import Journal, TuningError
 from .terminal import interactive, show
@@ -59,7 +59,8 @@ def cli():
         sub.add_argument('--napi-priority', type=priority)
         sub.add_argument('--irqbalance-configured', action='store_true', help='已让 irqbalance 避开目标 IRQ')
         for item in OPTIMIZATIONS:
-            sub.add_argument(f'--keep-{item.key}', action='store_true', help=f'跳过 {item.label}')
+            sub.add_argument(f'--keep-{item.key}', dest='skip', action='append_const', const=item.key,
+                             help=f'跳过 {item.label}')
     subcommand('boot-remove', '移除本工具安装的开机配置')
     subcommand('boot-status', '查看开机配置状态与安装路径')
     boot = subcommand('boot-apply', '由 systemd 读取并应用已安装的配置')
@@ -84,59 +85,67 @@ def main():
     host = Linux()
     journal = Journal(Path('/run/robot-rt/tool'), Path('/var/log/robot-rt/audit.jsonl'))
     installation = BootInstall(command, journal)
-    code = 0
+    action = args.command
     try:
-        if args.command == 'probe':
+        if action == 'menu':
+            action = interactive(host, installation.paths(), args)
+            if isinstance(action, int):
+                return action
+        if action not in {'probe', 'plan', 'boot-status'}:
+            if os.geteuid() != 0:
+                raise TuningError(f'{action} 需要 root，请通过 sudo 执行')
+            signal.signal(signal.SIGTERM, terminate)
+
+        if action == 'probe':
             result = probe(host, args.iface)
-        elif args.command == 'plan':
+        elif action == 'plan':
             result = create_plan(host, args)
-            code = 2 if result['blockers'] else 0
-        elif args.command == 'boot-status':
+        elif action == 'boot-status':
             result = installation.status()
-        elif args.command == 'menu':
-            signal.signal(signal.SIGTERM, terminate)
-            return interactive(host, journal, installation, args)
+        elif action == 'status':
+            state = journal.load()
+            result = {'transaction': None}
+            if state is not None:
+                result.update(transaction=state['id'], status=state['status'], iface=state['plan']['iface'],
+                              restore_targets=[change_label(change) for change in state['undo']],
+                              soem=state['plan']['soem'])
+        elif action == 'history':
+            result = journal.history(args.limit)
+        elif action == 'apply':
+            require_native(host)
+            with journal.open_lock():
+                result = apply(host, journal, create_plan(host, args))
+        elif action in {'boot-install', 'boot-remove'}:
+            require_systemd()
+            with journal.open_lock('boot.lock'):
+                if action == 'boot-install':
+                    require_native(host)
+                    result = installation.install(create_plan(host, args), args)
+                else:
+                    result = installation.remove(host)
+        elif action == 'boot-apply':
+            result = installation.apply(host, args.profile)
+        elif action == 'boot-rollback':
+            result = {'transaction': installation.rollback(host)}
         else:
-            require_root(args.command)
-            signal.signal(signal.SIGTERM, terminate)
-            if args.command == 'status':
+            with journal.open_lock():
                 state = journal.load()
-                result = {'transaction': None} if state is None else {
-                    'transaction': state['id'], 'status': state['status'], 'iface': state['plan']['iface'],
-                    'restore_targets': [change_label(change) for change in state['undo']], 'soem': state['plan']['soem']}
-            elif args.command == 'history':
-                result = journal.history(args.limit)
-            elif args.command == 'apply':
-                result = execute_apply(host, journal, args)
-            elif args.command == 'boot-install':
-                result = execute_boot_install(host, journal, installation, args)
-            elif args.command == 'boot-remove':
-                if not Path('/run/systemd/system').is_dir():
-                    raise TuningError('开机部署需要正在运行的 systemd')
-                with journal.open_lock('boot.lock'):
-                    result = installation.remove(lambda: boot_rollback(host, journal))
-            elif args.command == 'boot-apply':
-                result = boot_apply(host, journal, installation, args.profile)
-            elif args.command == 'boot-rollback':
-                result = {'transaction': boot_rollback(host, journal)}
-            else:
-                with journal.open_lock():
-                    state = journal.load()
-                    if state is None:
-                        raise TuningError('没有已应用的配置')
-                    if args.command == 'rollback':
-                        if state.get('owner') == 'boot':
-                            raise TuningError('此事务由开机服务持有，请运行 systemctl stop robot-rt-boot.service 或 boot-remove')
-                        rollback(host, journal, state)
-                        result = {'rollback': '通过', 'transaction': state['id']}
-                    else:
-                        if state['status'] != 'applied':
-                            raise TuningError('上一次操作未完成，请先 rollback')
-                        result = {'transaction': state['id'], **verify(host, state, args.observe)}
-                        journal.event('verify_completed', state['id'], result=result)
-                        code = 1 if result['errors'] else 0
-        show(args, result)
-        return code
+                if state is None:
+                    raise TuningError('没有已应用的配置')
+                if action == 'rollback':
+                    if state.get('owner') == 'boot':
+                        raise TuningError('此事务由开机服务持有，请运行 systemctl stop robot-rt-boot.service 或 boot-remove')
+                    rollback(host, journal, state)
+                    result = {'rollback': '通过', 'transaction': state['id']}
+                else:
+                    if state['status'] != 'applied':
+                        raise TuningError('上一次操作未完成，请先 rollback')
+                    result = {'transaction': state['id'], **verify(host, state, args.observe)}
+                    journal.event('verify_completed', state['id'], result=result)
+        show(action, result, as_json=args.json)
+        if action == 'plan' and result['blockers']:
+            return 2
+        return int(action == 'verify' and bool(result['errors']))
     except (OSError, TuningError, ValueError, subprocess.TimeoutExpired) as error:
         print(f'robot-rt: {error}', file=sys.stderr)
         return 1

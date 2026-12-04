@@ -9,7 +9,6 @@ import unittest
 from unittest.mock import patch
 
 from robot_rt_tool.boot import BootInstall, UNIT_NAME
-from robot_rt_tool.deploy import boot_apply, boot_rollback
 from robot_rt_tool.linux import Linux
 from robot_rt_tool.optimizations import create_plan
 from robot_rt_tool.state import Journal, TuningError
@@ -66,7 +65,7 @@ class SimulatedHost(Linux):
     def legacy_service_running(self):
         return False
 
-    def napi(self, iface):
+    def napi(self, iface, names=None):
         return {42: self.napi_thread['name']} if (
             self.net_dir(iface) / 'threaded').read_text().strip() == '1' else {}
 
@@ -100,8 +99,7 @@ class LifecycleTest(unittest.TestCase):
     def args(self, layout='split', **overrides):
         options = dict(
             iface='ecat0', layout=layout, soem_cpu=None, net_cpu=None, soem_priority=40,
-            napi_priority=None, irqbalance_configured=False, keep_turbo=False,
-            keep_governor=False, keep_coalesce=False)
+            napi_priority=None, irqbalance_configured=False, skip=())
         return argparse.Namespace(**(options | overrides))
 
     def plan(self, layout='split', **overrides):
@@ -188,14 +186,23 @@ class LifecycleTest(unittest.TestCase):
         self.assertIsNone(self.journal.load())
 
     def test_unchecked_items_are_not_applied_or_verified(self):
-        plan = self.plan('shared', keep_irq=True, keep_napi=True, keep_turbo=True, keep_coalesce=True)
+        plan = self.plan('shared', skip={'irq', 'napi', 'turbo', 'coalesce'})
         self.assertEqual(plan['selected'], ['governor'])
-        self.assertEqual([change['item'] for change in plan['changes']], ['governor'])
+        self.assertEqual([change['path'] for change in plan['changes']], [str(self.host.governor)])
         self.assertEqual(apply(self.host, self.journal, plan)['irq_delivery']['status'], '未选择 IRQ 绑核')
         self.assertEqual(self.host.irq_affinity(41).read_text().strip(), '6')
         self.assertEqual(self.host.net('ecat0')['threaded'], '0')
         self.assertEqual(self.host.values['rx-usecs'], '3')
         self.assertEqual((self.host.cpu_root / 'intel_pstate/no_turbo').read_text().strip(), '0')
+
+    def test_plan_reads_coalesce_once_and_rollback_uses_live_value(self):
+        with patch.object(self.host, 'coalesce', wraps=self.host.coalesce) as coalesce:
+            plan = self.plan('shared')
+            coalesce.assert_called_once_with('ecat0')
+        self.host.values['rx-usecs'] = '4'
+        apply(self.host, self.journal, plan)
+        rollback(self.host, self.journal, self.journal.load())
+        self.assertEqual(self.host.values['rx-usecs'], '4')
 
     def boot_installation(self, enable_fails=False):
         calls = []
@@ -215,7 +222,7 @@ class LifecycleTest(unittest.TestCase):
 
     def test_boot_install_replays_selection_and_remove_recovers(self):
         installation, calls = self.boot_installation()
-        args = self.args('split', keep_turbo=True, keep_coalesce=True)
+        args = self.args('split', skip={'turbo', 'coalesce'})
         result = installation.install(create_plan(self.host, args), args)
         self.assertTrue(result['enabled'])
         self.assertIn(str(installation.entry), installation.unit.read_text())
@@ -226,10 +233,10 @@ class LifecycleTest(unittest.TestCase):
         profile = json.loads(installation.profile.read_text())
         self.assertEqual(profile['selected'], ['irq', 'governor', 'napi'])
         self.assertNotIn('irqs', profile)
-        self.assertEqual(boot_apply(self.host, self.journal, installation, installation.profile)['configuration'], '通过')
+        self.assertEqual(installation.apply(self.host, installation.profile)['configuration'], '通过')
         self.assertEqual(self.journal.load()['owner'], 'boot')
         self.assertEqual(self.host.values['rx-usecs'], '3')
-        result = installation.remove(lambda: boot_rollback(self.host, self.journal))
+        result = installation.remove(self.host)
         self.assertFalse(result['enabled'])
         self.assertFalse(installation.runtime.exists())
         self.assertEqual(self.host.net('ecat0')['threaded'], '0')

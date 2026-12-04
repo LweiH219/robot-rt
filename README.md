@@ -111,7 +111,7 @@ sudo python3 robot_rt.py boot-remove
 | `robot_rt_tool/optimizations.py` | 优化项定义、主机探测和规划 |
 | `robot_rt_tool/linux.py`、`changes.py` | Linux 读写与单项改动的读取、写入、比较 |
 | `robot_rt_tool/transaction.py`、`state.py` | 应用、核验、回滚及审计记录 |
-| `robot_rt_tool/deploy.py`、`boot.py` | 手动与开机应用分发、systemd 文件安装和卸载 |
+| `robot_rt_tool/boot.py` | 开机配置重放、systemd 安装和卸载 |
 
 新增优化时，在 `optimizations.py` 添加规划函数并注册到 `OPTIMIZATIONS`，填写显示名与写入位置。菜单、`--keep-<key>` 和开机配置会从登记的同一个 key 读取。现有文件、IRQ、网卡和线程改动可复用事务流程。引入新的写入类型时，在 `changes.py` 补齐读取、写入、核验所需的操作，并覆盖恢复路径。
 

@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from .changes import change_label, matches, read_change, set_change
 from .linux import cpu_set, optional, wait_for
-from .optimizations import irq_status
+from .optimizations import irq_priority_above
 from .state import TuningError, boot_id
 
 
@@ -34,11 +34,10 @@ def verify(host, state, observe=0):
             effective = optional(host.irq_affinity(change['irq'], effective=True))
             if not matches(change, effective, change['after']):
                 errors.append(f'{change_label(change)} 有效亲和性为 {effective}')
-    names = host.task_names()
-    if plan['layout'] == 'shared':
-        for irq, info in irq_status(host, irqs, names).items():
-            if not any(task['policy'] == os.SCHED_FIFO and task['priority'] > plan['soem']['thread_priority']
-                       for task in info['tasks']):
+    if irqs and plan['layout'] == 'shared':
+        names = host.task_names()
+        for irq in irqs:
+            if not irq_priority_above(host.irq_tasks(irq, names), plan['soem']['thread_priority']):
                 errors.append(f'IRQ {irq} 缺少优先级高于 SOEM 的 FIFO 线程')
     if 'napi' in plan.get('selected', ['napi']) and set(host.napi(plan['iface'])) != {
             change['tid'] for change in state['napi_changes']}:
@@ -138,10 +137,15 @@ def rollback(host, journal, state):
 
 def apply(host, journal, plan, owner='manual'):
     if plan['blockers']:
+        journal.event('apply_blocked', None, owner=owner, iface=plan['iface'], blockers=plan['blockers'])
         raise TuningError('\n'.join(plan['blockers']))
     if journal.path.exists():
         raise TuningError(f'已有配置或未完成的操作，请先 verify 或 rollback（{journal.path}）')
     transaction = uuid4().hex
+    # Preview values can be stale. Only execution settings belong in recovery state.
+    plan = {key: value for key, value in plan.items() if key not in {'blockers', 'warnings', 'napi_threads'}}
+    plan['changes'] = [{key: value for key, value in change.items() if key != 'current'}
+                       for change in plan['changes']]
     state = {'id': transaction, 'boot_id': boot_id(), 'status': 'applying', 'owner': owner, 'plan': plan,
              'napi_changes': [], 'undo': []}
     journal.event('apply_started', transaction, owner=owner, iface=plan['iface'], layout=plan['layout'],
@@ -161,7 +165,7 @@ def apply(host, journal, plan, owner='manual'):
                 thread = host.task_info(tid)
                 if thread is None or thread['name'] != name:
                     raise TuningError(f'NAPI TID {tid} 在应用期间变化')
-                change = {'kind': 'task', 'item': 'napi', 'tid': tid, 'after': {
+                change = {'kind': 'task', 'tid': tid, 'after': {
                     **thread, 'cpus': [plan['net_cpu']], 'policy': os.SCHED_FIFO, 'priority': plan['napi_priority']}}
                 apply_change(host, journal, state, change)
                 state['napi_changes'].append(change)
