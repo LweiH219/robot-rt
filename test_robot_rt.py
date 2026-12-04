@@ -1,4 +1,6 @@
 import argparse
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -8,8 +10,9 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from robot_rt_tool.boot import BootInstall, UNIT_NAME
-from robot_rt_tool.linux import Linux
+from robot_rt_tool.boot import BootInstall, STOP_TIMEOUT_SECONDS, UNIT_NAME
+from robot_rt_tool.cli import main
+from robot_rt_tool.linux import LEGACY_UNIT_NAME, Linux
 from robot_rt_tool.optimizations import create_plan
 from robot_rt_tool.state import Journal, TuningError
 from robot_rt_tool.transaction import apply, rollback, verify
@@ -195,6 +198,21 @@ class LifecycleTest(unittest.TestCase):
         self.assertEqual(self.host.values['rx-usecs'], '3')
         self.assertEqual((self.host.cpu_root / 'intel_pstate/no_turbo').read_text().strip(), '0')
 
+    def test_cli_apply_verify_and_rollback(self):
+        with (patch('robot_rt_tool.cli.Linux', return_value=self.host),
+              patch('robot_rt_tool.cli.Journal', return_value=self.journal),
+              patch('robot_rt_tool.cli.os.geteuid', return_value=0),
+              patch('robot_rt_tool.cli.signal.signal'), redirect_stdout(StringIO()) as output):
+            commands = [('apply', '--iface', 'ecat0', '--layout', 'split'), ('verify',), ('rollback',)]
+            for args in commands:
+                with patch.object(sys, 'argv', ['robot_rt.py', *args, '--json']):
+                    self.assertEqual(main(), 0)
+                result = json.loads(output.getvalue())
+                self.assertEqual(result['rollback' if args[0] == 'rollback' else 'configuration'], '通过')
+                output.seek(0)
+                output.truncate()
+        self.assertIsNone(self.journal.load())
+
     def test_plan_reads_coalesce_once_and_rollback_uses_live_value(self):
         with patch.object(self.host, 'coalesce', wraps=self.host.coalesce) as coalesce:
             plan = self.plan('shared')
@@ -204,11 +222,36 @@ class LifecycleTest(unittest.TestCase):
         rollback(self.host, self.journal, self.journal.load())
         self.assertEqual(self.host.values['rx-usecs'], '4')
 
-    def boot_installation(self, enable_fails=False):
+    def test_rx_frames_is_configured_verified_and_restored(self):
+        self.host.values['rx-frames'] = '32'
+        result = apply(self.host, self.journal, self.plan())
+        self.assertEqual(result['configuration'], '通过')
+        self.assertEqual(self.host.values['rx-frames'], '1')
+        state = self.journal.load()
+        self.host.values['rx-frames'] = '8'
+        self.assertEqual(verify(self.host, state)['configuration'], '失败')
+        rollback(self.host, self.journal, state)
+        self.assertEqual(self.host.values['rx-frames'], '32')
+
+    def test_ethtool_rx_frames_parser_keeps_unavailable_distinct(self):
+        with patch('robot_rt_tool.linux.command') as ethtool:
+            ethtool.return_value = 'Adaptive RX: off  TX: off\nrx-usecs: 3\nrx-frames: 32\n'
+            self.assertEqual(Linux.coalesce(self.host, 'ecat0'), {
+                'rx-usecs': '3', 'rx-frames': '32', 'adaptive-rx': 'off'})
+            ethtool.return_value = 'rx-usecs: 3\nrx-frames: n/a\n'
+            self.assertEqual(Linux.coalesce(self.host, 'ecat0'), {'rx-usecs': '3'})
+
+    def boot_installation(self, enable_fails=False, legacy_state='', stop_times_out=False):
         calls = []
 
-        def systemctl(*args):
+        def systemctl(*args, timeout=5):
             calls.append(args)
+            if args == ('systemctl', 'list-unit-files', '--no-legend', '--no-pager', LEGACY_UNIT_NAME):
+                return f'{LEGACY_UNIT_NAME} {legacy_state} enabled\n' if legacy_state else ''
+            if args == ('systemctl', 'stop', UNIT_NAME):
+                self.assertGreater(timeout, STOP_TIMEOUT_SECONDS)
+                if stop_times_out:
+                    raise subprocess.TimeoutExpired(args, timeout)
             if args == ('systemctl', 'enable', UNIT_NAME):
                 installation.enable_link.parent.mkdir(parents=True, exist_ok=True)
                 installation.enable_link.symlink_to(installation.unit)
@@ -240,6 +283,45 @@ class LifecycleTest(unittest.TestCase):
         self.assertFalse(result['enabled'])
         self.assertFalse(installation.runtime.exists())
         self.assertEqual(self.host.net('ecat0')['threaded'], '0')
+        self.assertIsNone(self.journal.load())
+
+    def test_boot_install_refuses_enabled_inactive_legacy_service(self):
+        for state in ('enabled', 'enabled-runtime'):
+            with self.subTest(state=state):
+                installation, calls = self.boot_installation(legacy_state=state)
+                args = self.args()
+                plan = create_plan(self.host, args)
+                self.assertFalse(plan['blockers'])
+                with self.assertRaisesRegex(TuningError, 'disable --now robot-rt-profile.service'):
+                    installation.install(plan, args)
+                self.assertFalse(installation.unit.exists())
+                self.assertNotIn(('systemctl', 'enable', UNIT_NAME), calls)
+
+    def test_boot_remove_timeout_keeps_config_and_recovery_state(self):
+        installation, calls = self.boot_installation(stop_times_out=True)
+        args = self.args()
+        installation.install(create_plan(self.host, args), args)
+        installation.apply(self.host, installation.profile)
+        with self.assertRaisesRegex(TuningError, '停止服务超时'):
+            installation.remove(self.host)
+        self.assertTrue(installation.status()['enabled'])
+        self.assertTrue(installation.profile.is_file())
+        self.assertTrue(installation.entry.is_file())
+        self.assertEqual(self.journal.load()['owner'], 'boot')
+        self.assertNotIn(('systemctl', 'disable', UNIT_NAME), calls)
+
+    def test_boot_remove_retries_failed_rollback_before_deleting_files(self):
+        installation, calls = self.boot_installation(legacy_state='disabled')
+        args = self.args()
+        installation.install(create_plan(self.host, args), args)
+        installation.apply(self.host, installation.profile)
+        with patch.object(self.host, 'set_coalesce', side_effect=PermissionError('恢复网卡配置失败')):
+            with self.assertRaisesRegex(TuningError, '部分配置恢复失败'):
+                installation.remove(self.host)
+        self.assertTrue(installation.entry.is_file())
+        self.assertNotIn(('systemctl', 'disable', UNIT_NAME), calls)
+        self.assertEqual(len(self.journal.load()['undo']), 1)
+        self.assertFalse(installation.remove(self.host)['enabled'])
         self.assertIsNone(self.journal.load())
 
     def test_failed_boot_enable_cleans_installed_files(self):

@@ -135,10 +135,13 @@ def plan_coalesce(ctx):
         if 'rx-usecs' not in values:
             raise TuningError('驱动未报告 rx-usecs')
         target = {'rx-usecs': '0'}
+        if 'rx-frames' in values:
+            # Some drivers report zero for an unused threshold. Only lower an active batch threshold.
+            target['rx-frames'] = str(min(int(values['rx-frames']), 1))
         if 'adaptive-rx' in values:
             target['adaptive-rx'] = 'off'
         ctx.add({'kind': 'coalesce', 'after': target, 'current': {key: values[key] for key in target}})
-    except (OSError, TuningError, subprocess.TimeoutExpired) as error:
+    except (OSError, TuningError, ValueError, subprocess.TimeoutExpired) as error:
         ctx.block(f'无法读取 RX 中断合并: {error}')
 
 

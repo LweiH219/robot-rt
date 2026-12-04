@@ -11,6 +11,9 @@ import time
 from .state import TuningError
 
 
+LEGACY_UNIT_NAME = 'robot-rt-profile.service'
+
+
 def cpu_set(value):
     cpus = set()
     for part in value.strip().split(',') if value.strip() else ():
@@ -32,8 +35,8 @@ def optional(path):
         return None
 
 
-def command(*args):
-    result = subprocess.run(args, capture_output=True, text=True, timeout=5,
+def command(*args, timeout=5):
+    result = subprocess.run(args, capture_output=True, text=True, timeout=timeout,
                             env={**os.environ, 'LC_ALL': 'C'})
     if result.returncode:
         raise TuningError(result.stderr.strip() or f'{args[0]} 退出 {result.returncode}')
@@ -188,16 +191,16 @@ class Linux:
 
     def legacy_service_running(self):
         return Path('/run/systemd/system').is_dir() and command(
-            'systemctl', 'show', '-p', 'ActiveState', '--value', 'robot-rt-profile.service'
+            'systemctl', 'show', '-p', 'ActiveState', '--value', LEGACY_UNIT_NAME
         ).strip() in {'active', 'activating', 'reloading', 'deactivating'}
 
     def coalesce(self, iface):
         values = {}
         for line in command('ethtool', '-c', iface).splitlines():
-            rx = re.fullmatch(r'\s*rx-usecs:\s*(\d+)\s*', line)
+            rx = re.fullmatch(r'\s*(rx-usecs|rx-frames):\s*(\d+)\s*', line)
             adaptive = re.fullmatch(r'\s*Adaptive RX:\s*(on|off)\s+TX:\s*(?:on|off|n/a)\s*', line)
             if rx:
-                values['rx-usecs'] = rx[1]
+                values[rx[1]] = rx[2]
             if adaptive:
                 values['adaptive-rx'] = adaptive[1]
         return values

@@ -7,13 +7,14 @@ from pathlib import Path
 import subprocess
 from uuid import uuid4
 
-from .linux import require_native, wait_for
+from .linux import LEGACY_UNIT_NAME, require_native, wait_for
 from .optimizations import OPTIMIZATIONS, create_plan
 from .state import TuningError
 from .transaction import apply, rollback
 
 
 UNIT_NAME = 'robot-rt-boot.service'
+STOP_TIMEOUT_SECONDS = 90
 PACKAGE = Path(__file__).parent
 SOURCE_ROOT = PACKAGE.parent
 RUNTIME_FILES = (Path('robot_rt.py'), *(path.relative_to(SOURCE_ROOT)
@@ -43,6 +44,7 @@ class BootInstall:
             '[Service]\n'
             'Type=oneshot\n'
             'RemainAfterExit=yes\n'
+            f'TimeoutStopSec={STOP_TIMEOUT_SECONDS}s\n'
             'Environment=PYTHONDONTWRITEBYTECODE=1\n'
             f'ExecStart=/usr/bin/python3 {self.entry} boot-apply --profile {self.profile}\n'
             f'ExecStop=/usr/bin/python3 {self.entry} boot-rollback\n\n'
@@ -61,6 +63,11 @@ class BootInstall:
                 'enabled': self.enable_link.is_symlink() and self.enable_link.resolve() == self.unit.resolve()}
 
     def install(self, plan, args):
+        legacy_units = self.command('systemctl', 'list-unit-files', '--no-legend', '--no-pager', LEGACY_UNIT_NAME)
+        for row in legacy_units.splitlines():
+            fields = row.split()
+            if len(fields) >= 2 and fields[0] == LEGACY_UNIT_NAME and fields[1] in {'enabled', 'enabled-runtime'}:
+                raise TuningError(f'旧服务仍已启用，请先运行 sudo systemctl disable --now {LEGACY_UNIT_NAME}')
         if plan['blockers']:
             raise TuningError('\n'.join(plan['blockers']))
         paths = (self.runtime, self.profile, self.unit, self.enable_link)
@@ -141,9 +148,13 @@ class BootInstall:
         self.journal.event('boot_remove_started', transaction, paths=self.paths())
         try:
             if unit_exists:
-                self.command('systemctl', 'stop', UNIT_NAME)
-                self.command('systemctl', 'disable', UNIT_NAME)
+                try:
+                    self.command('systemctl', 'stop', UNIT_NAME, timeout=STOP_TIMEOUT_SECONDS + 30)
+                except subprocess.TimeoutExpired as error:
+                    raise TuningError('等待 systemd 停止服务超时，请检查服务状态后重试 boot-remove') from error
             self.rollback(host)
+            if unit_exists:
+                self.command('systemctl', 'disable', UNIT_NAME)
             if self.enable_link.is_symlink():
                 self.enable_link.unlink()
             self.unit.unlink(missing_ok=True)

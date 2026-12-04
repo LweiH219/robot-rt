@@ -57,8 +57,8 @@ sudo python3 robot_rt.py status
 
 - `shared` 将网卡和 SOEM 放在同一个逻辑 CPU。`split` 使用两个不同物理核。自动选核使用 Linux 混合 PMU 导出的 `cpu_core` 和 `cpu_atom` CPU 集合。拓扑已知但核型无法识别时，由用户核对并通过 `--soem-cpu`、`--net-cpu` 指定。已识别的 E 核会被排除。
 - 默认 SOEM FIFO 40，同核 NAPI FIFO 45，分核 NAPI FIFO 90。45 是首版的同核试验值。想单独比较布局时，两组显式传入相同的 `--napi-priority`。比较 SOEM FIFO 20 时传 `--soem-priority 20`。IRQ 的优先级保留原值，同核会检查目标 IRQ 的实际线程优先级。
-- 主机设置包含目标 CPU 对应策略的 `performance`、全机 Intel `no_turbo=1`，以及专用网口的 RX 中断合并关闭。`--keep-governor`、`--keep-turbo`、`--keep-coalesce`、`--keep-irq`、`--keep-napi` 分别跳过对应项。当前网卡后端使用 PCI MSI/MSI-X 和可识别的 threaded NAPI 线程，受管 IRQ 无法按计划迁移时应用会失败并回滚。同核只选 IRQ 或 NAPI 其中一项时，请根据实际收包路径确认 SOEM 调度参数。
-- 工具检查目标网口是否承载普通 IP 路由或被网桥、bond、VLAN 等上层接口使用。运行中的 `irqbalance` 由现有系统配置负责。已排除目标 IRQ 后，可以用 `--irqbalance-configured` 告知工具。若旧 `robot-rt-profile.service` 在运行，先停掉该服务再使用本工具。
+- 主机设置包含目标 CPU 对应策略的 `performance`、全机 Intel `no_turbo=1`，以及专用网口的 RX 中断合并关闭。RX 合并设置包含 `rx-usecs=0`，驱动报告帧数阈值大于 1 时同时设 `rx-frames=1`。`--keep-governor`、`--keep-turbo`、`--keep-coalesce`、`--keep-irq`、`--keep-napi` 分别跳过对应项。当前网卡后端使用 PCI MSI/MSI-X 和可识别的 threaded NAPI 线程，受管 IRQ 无法按计划迁移时应用会失败并回滚。同核只选 IRQ 或 NAPI 其中一项时，请根据实际收包路径确认 SOEM 调度参数。
+- 工具检查目标网口是否承载普通 IP 路由或被网桥、bond、VLAN 等上层接口使用。运行中的 `irqbalance` 由现有系统配置负责。已排除目标 IRQ 后，可以用 `--irqbalance-configured` 告知工具。使用旧 `robot-rt-profile.service` 的主机按下方迁移步骤操作。
 
 在台架上运行已有物理 CAN 回环工具时，可在另一终端被动查看 IRQ 的逐 CPU 计数增量。
 
@@ -94,13 +94,19 @@ sudo python3 robot_rt.py history --limit 30
 
 服务启动时重新探测 IRQ 和 NAPI 线程，并核对网口设备路径。专用网口需要由系统原有网络配置在服务执行前置为 UP，使驱动完成 IRQ 注册。若机器人主站也由 systemd 启动，在主站单元中加 `Requires=robot-rt-boot.service` 和 `After=robot-rt-boot.service`。使用 `journalctl -u robot-rt-boot.service -b` 查看启动结果。
 
+从旧实时服务迁移时，先停止主站，再停止旧服务并取消开机启动。即使旧服务当前没有运行，`boot-install` 也会检查其启用状态。
+
+```bash
+sudo systemctl disable --now robot-rt-profile.service
+```
+
 ```bash
 sudo python3 robot_rt.py boot-install --iface enp2s0 --layout split --soem-cpu 4 --net-cpu 6
 python3 robot_rt.py boot-status
 sudo python3 robot_rt.py boot-remove
 ```
 
-先停止主站再卸载。`boot-remove` 停用服务，恢复服务持有的活动事务，并删除上述安装文件。要更新已安装的版本，可用 `sudo /usr/bin/python3 -B /usr/local/lib/robot-rt/boot/robot_rt.py boot-remove` 卸载当前版本，再从新版源码安装。手动 `apply` 产生的事务继续用 `rollback` 恢复。
+先停止主站再卸载。`boot-remove` 等待服务停止并确认其活动事务已恢复，然后禁用服务并清理安装文件。停止等待超时或恢复失败时会保留安装文件，可查看 `systemctl status robot-rt-boot.service` 后重试。要更新已安装的版本，可用新版源码的 `boot-remove` 卸载当前版本，再从新版源码安装。手动 `apply` 产生的事务继续用 `rollback` 恢复。
 
 ## 代码结构与新增优化项
 

@@ -13,7 +13,7 @@ from .linux import Linux, command, require_native
 from .optimizations import OPTIMIZATIONS, create_plan, probe
 from .state import Journal, TuningError
 from .terminal import interactive, show
-from .transaction import rollback, verify
+from .transaction import apply, rollback, verify
 
 
 def priority(value):
