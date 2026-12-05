@@ -1,0 +1,21 @@
+schema_version: 1
+kind: generic
+
+metadata:
+  name: baseline
+  description: Preserve system-managed settings unless explicitly selected.
+
+tuning:
+  power:
+    governor: preserve
+    turbo: preserve
+    epp: preserve
+  cpu:
+    smt: preserve
+  kernel:
+    preempt_rt: preserve
+  scheduler:
+    rt_throttling: preserve
+  irq:
+    irqbalance: preserve
+  network: {}

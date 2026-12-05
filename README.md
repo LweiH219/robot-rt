@@ -1,126 +1,130 @@
-# Robot RT
+# Robot-RT 2.0
 
-用于在机器人 MiniPC 上规划、应用和回滚 EtherCAT 主机实时性配置。需要 Python 3.10+ 和 `ip`，调整网卡中断合并时还需要 `ethtool`。工具负责主机侧 IRQ、NAPI、网卡与电源设置。SOEM 参数由操作者填入 SOEM 端配置文件。
+Robot-RT detects Linux robot-host capabilities, manages reusable YAML tuning profiles, applies explicitly selected host settings, and persists a validated snapshot for boot. It is Python 3.10+ with a keyboard-first `curses` TUI. Runtime dependency is `ruamel.yaml`, used for safe YAML parsing and comment-preserving profile edits.
 
-| 命令 | 用途 |
-| --- | --- |
-| `menu` | 交互勾选优化、看预览，再选择仅本次应用或开机部署 |
-| `probe` | 只读探测内核、CPU 拓扑、电源策略和目标网口 |
-| `plan` | 只读预览当前值、目标值、阻塞原因和 SOEM 建议配置 |
-| `apply` | 重新探测，保存原值，逐项应用和回读 |
-| `verify` | 核验主机当前配置，可选被动观察目标网卡 IRQ 投递 |
-| `status` | 查看当前事务和待恢复项 |
-| `rollback` | 以应用的相反顺序恢复原值，回读确认 |
-| `history` | 查询审计记录，通过事务 ID 关联整次操作 |
-| `boot-install` / `boot-remove` | 安装并启用、或卸载开机配置 |
-| `boot-status` | 查看持久化文件和启用状态 |
+## Architecture
 
-非交互命令支持 `--json`。`probe`、`plan`、`boot-status` 和菜单预览无需 root。实机上用 `sudo` 进入菜单即可确认应用或安装。
-
-## 在 WSL 预览
-
-```bash
-python3 robot_rt.py probe --iface eth0
-python3 robot_rt.py menu --iface eth0 --soem-cpu 0
-python3 robot_rt.py plan --iface eth0 --layout shared --soem-cpu 0 --keep-coalesce
-PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v
+```text
+                    ┌────────────────────────────┐
+                    │       robotrt              │
+                    │    curses TUI / CLI        │
+                    └─────────────┬──────────────┘
+                                  │
+                 ┌────────────────▼─────────────────┐
+                 │ Configuration Manager            │
+                 │ safe YAML · schema · merge       │
+                 │ source tracking · live validation│
+                 └────────────────┬─────────────────┘
+                                  │
+              ┌───────────────────┼──────────────────┐
+              │                   │                  │
+       CPU / power detect     PCI NIC / IRQ      Apply / verify
+       sysfs and procfs       sysfs identity     sysfs / procfs
+              │                   │                  │
+              └───────────────────┼──────────────────┘
+                                  │
+                 ┌────────────────▼─────────────────┐
+                 │ Generic + Host YAML profiles     │
+                 │ Inventory / Resolved snapshots   │
+                 │ /etc/robotrt/active.yaml         │
+                 └──────────────────────────────────┘
 ```
 
-在 WSL 上，`plan` 可以打印候选和阻塞项，存在阻塞项时返回 2。当前 WSL 网卡缺少目标 PCI IRQ，`apply` 需要原生 PREEMPT_RT Linux。单元测试使用临时目录模拟 sysfs、IRQ 和线程状态。
+The application does not inspect or manage SOEM. It does not include a latency test, benchmark, score, or monitoring feature.
 
-## 在 MiniPC 上部署
-
-先用 `probe` 核对目标主机。下例使用记录中 M9 PRO 的 `enp2s0`、CPU4 和 CPU6。菜单打开时只读探测，逐项显示「已符合」「待调整」或「无法核验」。五项默认勾选，`[x]` 表示纳入方案，已符合的设置在应用时会跳过。输入编号切换，`a` 全选，`n` 全清，回车刷新并预览，`q` 退出。预览显示原值、目标值、写入位置和 SOEM 建议配置。开机应用在预览后单独选择并确认。
+## Install and start
 
 ```bash
-sudo python3 robot_rt.py menu --iface enp2s0 --layout split --soem-cpu 4 --net-cpu 6
+python3 -m pip install -r requirements.txt
+python3 robot_rt.py
 ```
 
-需要自动化调用时可以直接执行以下命令。
+From a source checkout, the default workspace is the repository's `configs/` directory. After installation, the default is `~/.config/robot-rt/configs/`, seeded with the installed generic templates on first use. Select another team workspace with `--workspace /path/to/configs`. Use `←`/`→` to switch Overview, CPU, Power, and Profiles. The TUI detects CPU/NUMA/SMT and wired NIC/IRQ details without writing system state.
+
+The Profiles page lists generic and host profiles. `c` creates a profile, `g` edits Governor, `t` edits the Turbo preference, `u` sets host-specific Governor CPUs, `n` binds a detected NIC to a host role, and `i` sets that role's IRQ CPU list. `m` imports a profile, `e` exports one, `Enter` shows its YAML or merged result, and `p` previews, `a` applies, and `s` persists the selected host profile. Editing changes YAML only. Generic edits affect profiles that reference it after those hosts explicitly validate and apply the change.
+
+The TUI is not intended to be run as root for browsing or editing. Apply, persistence, and install require administrator privileges. When the program is installed, start it with `robotrt`.
+
+## Configure multiple NUCs
+
+The `configs/` workspace contains `generic/`, `hosts/`, `inventory/`, and `resolved/`. `configs/hosts/example.yaml` has placeholder PCI and MAC identifiers and is not a real NUC profile. Copy it or create a new host profile, then bind the actual wired interface before previewing or applying.
 
 ```bash
-python3 robot_rt.py probe --iface enp2s0
-
-python3 robot_rt.py plan --iface enp2s0 --layout shared --soem-cpu 4
-python3 robot_rt.py plan --iface enp2s0 --layout split --soem-cpu 4 --net-cpu 6
+python3 robot_rt.py --workspace configs config list
+python3 robot_rt.py --workspace configs config new generic team-baseline
+python3 robot_rt.py --workspace configs config set generic/team-baseline.yaml tuning.power.governor performance
+python3 robot_rt.py --workspace configs config new host nuc-01 --extends generic/team-baseline.yaml
+python3 robot_rt.py --workspace configs config bind hosts/nuc-01.yaml ethercat enp2s0
+python3 robot_rt.py --workspace configs config set hosts/nuc-01.yaml tuning.irq.interfaces.ethercat.affinity.cpus 6
+python3 robot_rt.py --workspace configs detect --inventory configs/inventory/nuc-01.yaml
+python3 robot_rt.py --workspace configs config validate
+python3 robot_rt.py --workspace configs config resolve hosts/nuc-01.yaml
+python3 robot_rt.py --workspace configs config diff hosts/nuc-01.yaml
+python3 robot_rt.py --workspace configs preview --profile hosts/nuc-01.yaml
+sudo python3 robot_rt.py --workspace configs apply --profile hosts/nuc-01.yaml
 ```
 
-`plan` 末尾会给出 `bus_name`、`thread_cpu` 和 `thread_priority` 的 YAML 片段。将选定方案的片段填入 SOEM 端配置文件。主机工具不需要知道 SOEM 的进程、线程 ID 或配置文件路径。
+`config resolve` writes a live-validated merged snapshot under `configs/resolved/` by default. Inventory is descriptive and is never used as the source of current capability checks. The resolved snapshot includes the hardware inventory and dynamically discovered IRQ numbers for review. Active persistence stores only the resolved policy and stable hardware binding, then discovers IRQs again at boot.
 
-停止 SOEM 主站及目标网口上的控制任务后，使用与预览相同的参数应用配置，再核验主机。
+A host profile extends one generic profile. Host mappings recursively override generic mappings, while sequences replace as a whole. Omitted fields and `preserve` remain unmanaged. `false`, `0`, and empty sequences retain their meaning. `null`, duplicate YAML keys, unknown schema fields, unsupported schema versions, and invalid CPU lists are rejected. YAML profile edits preserve comments and quoting.
+
+## Apply, persist, restore
+
+Software installation and configuration persistence are separate operations.
 
 ```bash
-sudo python3 robot_rt.py apply --iface enp2s0 --layout split --soem-cpu 4 --net-cpu 6
-sudo python3 robot_rt.py verify
-sudo python3 robot_rt.py status
+sudo python3 robot_rt.py install
+sudo robotrt --workspace /path/to/configs persist --profile /path/to/configs/hosts/nuc-01.yaml
+robotrt --workspace /path/to/configs status --profile /path/to/configs/hosts/nuc-01.yaml
+sudo robotrt restore
+sudo robotrt uninstall
 ```
 
-- `shared` 将网卡和 SOEM 放在同一个逻辑 CPU。`split` 使用两个不同物理核。自动选核使用 Linux 混合 PMU 导出的 `cpu_core` 和 `cpu_atom` CPU 集合。拓扑已知但核型无法识别时，由用户核对并通过 `--soem-cpu`、`--net-cpu` 指定。已识别的 E 核会被排除。
-- 默认 SOEM FIFO 40，同核 NAPI FIFO 45，分核 NAPI FIFO 90。45 是首版的同核试验值。想单独比较布局时，两组显式传入相同的 `--napi-priority`。比较 SOEM FIFO 20 时传 `--soem-priority 20`。IRQ 的优先级保留原值，同核会检查目标 IRQ 的实际线程优先级。
-- 主机设置包含目标 CPU 对应策略的 `performance`、全机 Intel `no_turbo=1`，以及专用网口的 RX 中断合并关闭。RX 合并设置包含 `rx-usecs=0`，驱动报告帧数阈值大于 1 时同时设 `rx-frames=1`。`--keep-governor`、`--keep-turbo`、`--keep-coalesce`、`--keep-irq`、`--keep-napi` 分别跳过对应项。当前网卡后端使用 PCI MSI/MSI-X 和可识别的 threaded NAPI 线程，受管 IRQ 无法按计划迁移时应用会失败并回滚。同核只选 IRQ 或 NAPI 其中一项时，请根据实际收包路径确认 SOEM 调度参数。
-- 工具检查目标网口是否承载普通 IP 路由或被网桥、bond、VLAN 等上层接口使用。运行中的 `irqbalance` 由现有系统配置负责。已排除目标 IRQ 后，可以用 `--irqbalance-configured` 告知工具。使用旧 `robot-rt-profile.service` 的主机按下方迁移步骤操作。
+`install` places the launcher and runtime modules under `/usr/local` and seeds installed profile templates without overwriting existing files. The installed TUI uses a per-user workspace by default, so normal users can edit profiles without root access. `persist` validates the selected host profile against live detection and writes a root-owned snapshot at `/etc/robotrt/active.yaml`, retaining the previous snapshot as `active.yaml.bak`. It enables a systemd oneshot that re-detects the selected NIC and IRQ at boot, with a bounded retry while the device registers its interrupts. It does not change GRUB or reboot the host.
 
-在台架上运行已有物理 CAN 回环工具时，可在另一终端被动查看 IRQ 的逐 CPU 计数增量。
+`apply` changes the current system and reads values back. IRQ application verifies both requested and effective affinity and reports if the effective mask is constrained. If a later write fails, earlier changes in that apply operation are restored. Original values are kept in a root-only `/run/robotrt/runtime.yaml` journal for this boot. `robotrt rollback` restores only values that still match Robot-RT’s last requested value and reports drift conflicts without overwriting external changes. `restore` performs that rollback before removing persistence. The runtime journal naturally expires at reboot. `persist` does not immediately apply runtime changes. If another profile is already persisted, `preview` and `apply` report that it will still be restored on the next boot until explicitly replaced or restored.
+
+`restore` first rolls back this boot’s Robot-RT runtime changes, then disables the boot unit and removes the active snapshot. It retains the program installation and prior snapshot backup. `uninstall` removes the program and requires persistence to be restored first.
+
+## CLI reference
+
+```text
+robotrt detect [--inventory FILE]
+robotrt status [--profile HOST.yaml]
+robotrt config list
+robotrt config new generic|host NAME [--extends GENERIC.yaml]
+robotrt config show PROFILE.yaml
+robotrt config validate [PROFILE.yaml]
+robotrt config resolve HOST.yaml [--output FILE]
+robotrt config diff HOST.yaml
+robotrt config set PROFILE.yaml tuning.path value
+robotrt config bind HOST.yaml ROLE INTERFACE
+robotrt config import FILE.yaml configs/hosts/NAME.yaml
+robotrt config export PROFILE.yaml FILE.yaml
+robotrt config migrate-json OLD.json NAME
+robotrt preview --profile HOST.yaml
+robotrt apply --profile HOST.yaml [--dry-run]
+robotrt persist --profile HOST.yaml
+robotrt rollback
+robotrt restore
+```
+
+Global `--workspace` selects a configuration workspace. Apply requires an explicit host profile. Configuration import validates YAML and profile inheritance. `config migrate-json` converts the previous Robot-RT v1 desired-state JSON fields to a host profile. Old JSON did not contain stable NIC identity, so network bindings must be set separately.
+
+## Implemented scope and limitations
+
+- Host detection reads OS/kernel details, PREEMPT_RT indicator, CPU model/vendor, online and allowed logical CPUs, SMT siblings, package/core IDs, NUMA node links, Intel hybrid core type when exported by sysfs, kernel CPU isolation, CPUFreq drivers/policies/governors, Turbo controls, wired NIC identity, driver/firmware, link state, queues, default-route status, device-associated MSI/MSI-X IRQs, requested/effective masks, and irqbalance process status.
+- Governor applies to the host-selected online CPUs only and only where CPUFreq policies expose the requested value. Host profiles may choose a CPU list. Intel Turbo is controlled through `intel_pstate/no_turbo` when present. AMD capability is detected but AMD Turbo writes are not implemented.
+- IRQ affinity supports all manageable MSI/MSI-X IRQs owned by a uniquely matched host-bound NIC. IRQ IDs are discovered from the device's sysfs `msi_irqs` directory at apply time and again after boot. Managed or shared IRQs are rejected when positively identified. Where kernel debugfs cannot verify shared ownership, preview reports that uncertainty. RX/TX queue-to-IRQ mapping is not inferred from interrupt label strings.
+- Default-route NIC bindings produce a management-traffic warning. Robot-RT does not disable irqbalance and reports when it is running because it may override affinity later.
+- CPU isolation, bootloader parameters, EPP, SMT writes, network coalescing, threaded NAPI, scheduler, memory, service, and firmware changes are not applied in this release. Profiles requesting these settings fail validation at preview/apply instead of silently skipping them. PREEMPT_RT is informational and does not block unrelated tuning.
+- No real four-NUC inventory is included. `configs/hosts/example.yaml` is an explicitly marked template.
+
+## Development checks
 
 ```bash
-sudo python3 robot_rt.py verify --observe 5
+python3 -m pip install -r requirements.txt
+python3 -m unittest discover -v
 ```
 
-验收以原有物理回环程序的 WKC、未匹配帧和业务截止期数据为准，固定周期与无限速模式分别比较。
-
-停止主站后运行以下命令恢复本次应用前的值。
-
-```bash
-sudo python3 robot_rt.py rollback
-sudo python3 robot_rt.py history --limit 30
-```
-
-## 变更记录与恢复
-
-- `/run/robot-rt/tool/state.json` 保存本次启动的活动事务和恢复原值。写入系统参数之前先保存原值。应用失败自动尝试恢复。若进程被强制终止，或部分项恢复失败，用 `status` 查看待恢复项，再执行 `rollback`。
-- `/var/log/robot-rt/audit.jsonl` 在回滚和重启后继续保留，记录 UTC 时间、操作者 UID、事务 ID、原值、目标值、回读结果及恢复结果。`history --json` 可供自动处理。日志路径不可写时应用会停止，回滚仍会尝试恢复主机配置。
-
-## 开机应用与持久化文件
-
-菜单里的优化项写入运行时状态。只有选择开机应用或执行 `boot-install` 才会安装以下文件，并启用从下次开机起执行的 systemd 服务。
-
-| 文件 | 用途 |
-| --- | --- |
-| `/usr/local/lib/robot-rt/boot/robot_rt.py` | systemd 执行的 Python 入口 |
-| `/usr/local/lib/robot-rt/boot/robot_rt_tool/` | 与入口一起安装的程序模块 |
-| `/etc/robot-rt/boot-profile.json` | 选定优化项、接口和 CPU/优先级参数 |
-| `/etc/systemd/system/robot-rt-boot.service` | 开机应用及服务停止时的恢复入口 |
-| `/etc/systemd/system/multi-user.target.wants/robot-rt-boot.service` | systemd 启用链接 |
-
-服务启动时重新探测 IRQ 和 NAPI 线程，并核对网口设备路径。专用网口需要由系统原有网络配置在服务执行前置为 UP，使驱动完成 IRQ 注册。若机器人主站也由 systemd 启动，在主站单元中加 `Requires=robot-rt-boot.service` 和 `After=robot-rt-boot.service`。使用 `journalctl -u robot-rt-boot.service -b` 查看启动结果。
-
-从旧实时服务迁移时，先停止主站，再停止旧服务并取消开机启动。即使旧服务当前没有运行，`boot-install` 也会检查其启用状态。
-
-```bash
-sudo systemctl disable --now robot-rt-profile.service
-```
-
-```bash
-sudo python3 robot_rt.py boot-install --iface enp2s0 --layout split --soem-cpu 4 --net-cpu 6
-python3 robot_rt.py boot-status
-sudo python3 robot_rt.py boot-remove
-```
-
-先停止主站再卸载。`boot-remove` 等待服务停止并确认其活动事务已恢复，然后禁用服务并清理安装文件。停止等待超时或恢复失败时会保留安装文件，可查看 `systemctl status robot-rt-boot.service` 后重试。要更新已安装的版本，可用新版源码的 `boot-remove` 卸载当前版本，再从新版源码安装。手动 `apply` 产生的事务继续用 `rollback` 恢复。
-
-## 代码结构与新增优化项
-
-| 模块 | 职责 |
-| --- | --- |
-| `robot_rt.py`、`robot_rt_tool/cli.py` | 入口、参数解析和命令分发 |
-| `robot_rt_tool/terminal.py` | 交互菜单与预览输出 |
-| `robot_rt_tool/optimizations.py` | 优化项定义、主机探测和规划 |
-| `robot_rt_tool/linux.py`、`changes.py` | Linux 读写与单项改动的读取、写入、比较 |
-| `robot_rt_tool/transaction.py`、`state.py` | 应用、核验、回滚及审计记录 |
-| `robot_rt_tool/boot.py` | 开机配置重放、systemd 安装和卸载 |
-
-新增优化时，在 `optimizations.py` 添加规划函数并注册到 `OPTIMIZATIONS`，填写显示名与写入位置。菜单、`--keep-<key>` 和开机配置会从登记的同一个 key 读取。现有文件、IRQ、网卡和线程改动可复用事务流程。引入新的写入类型时，在 `changes.py` 补齐读取、写入、核验所需的操作，并覆盖恢复路径。
-
-## Git
-
-源码、测试和说明使用 Git 管理。原始调试记录含登录凭据，保留为本地参考并由 `.gitignore` 排除。运行状态与审计日志按上述路径存放在项目外。
+The suite uses temporary directories and simulated hardware. The current host is WSL2, so physical Intel NUC IRQ and boot persistence behavior has not been verified on target hardware.

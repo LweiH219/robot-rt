@@ -1,1 +1,1 @@
-"""Robot RT host tuning tool."""
+"""Robot-RT Linux host configuration toolkit."""

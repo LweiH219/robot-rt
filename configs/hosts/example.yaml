@@ -1,0 +1,24 @@
+schema_version: 1
+kind: host
+
+metadata:
+  name: example-host
+  description: Copy this template and bind the actual machine hardware.
+
+extends: generic/ethercat.yaml
+
+bindings:
+  interfaces:
+    ethercat:
+      # Replace with identifiers from `robotrt detect` before applying.
+      permanent_mac: "00:00:00:00:00:00"
+      pci_address: "0000:00:00.0"
+
+tuning:
+  irq:
+    interfaces:
+      ethercat:
+        affinity:
+          mode: all
+          # Choose online CPU IDs after reviewing this host's inventory.
+          cpus: "0"

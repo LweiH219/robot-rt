@@ -1,0 +1,21 @@
+schema_version: 1
+kind: generic
+
+metadata:
+  name: ethercat
+  description: Shared CPU power policy for robot hosts. Hardware bindings remain host-specific.
+
+tuning:
+  power:
+    governor: performance
+    turbo: preserve
+    epp: preserve
+  cpu:
+    smt: preserve
+  kernel:
+    preempt_rt: preserve
+  scheduler:
+    rt_throttling: preserve
+  irq:
+    irqbalance: preserve
+  network: {}
