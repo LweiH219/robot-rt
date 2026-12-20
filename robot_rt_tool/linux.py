@@ -699,7 +699,7 @@ class Linux:
             'update_grub_available': bool(shutil.which('update-grub') or shutil.which('grub-mkconfig')),
         }
 
-    def render_grub_dropin(self, cpus, nohz_full=True, rcu_nocbs=True, irqaffinity_cpus=None, iommu_pt=False):
+    def render_grub_dropin(self, cpus, nohz_full=True, rcu_nocbs=True, irqaffinity_cpus=None, iommu_pt=False, idle_poll=False):
         cpulist = format_cpu_list(cpus)
         params = [f'isolcpus=managed_irq,domain,{cpulist}']
         if nohz_full:
@@ -710,6 +710,8 @@ class Linux:
             params.append(f'irqaffinity={format_cpu_list(irqaffinity_cpus)}')
         if iommu_pt:
             params.append('iommu=pt')
+        if idle_poll:
+            params.append('idle=poll')
         joined = ' '.join(params)
         return (
             f'{GRUB_MANAGED_HEADER}\n'

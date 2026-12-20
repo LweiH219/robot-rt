@@ -123,7 +123,7 @@ def validate_optimizations(opts, where='optimizations'):
             if 'disabled' in cfg:
                 _check_bool(cfg['disabled'], f'{where}.turbo.disabled')
         elif key == 'freq_lock':
-            _check_unknown(cfg, {'enabled', 'mode', 'scope', 'cpus', 'min_khz'}, f'{where}.{key}')
+            _check_unknown(cfg, {'enabled', 'mode', 'scope', 'cpus', 'min_khz', 'max_khz'}, f'{where}.{key}')
             if 'mode' in cfg and cfg['mode'] not in {'base', 'max'}:
                 raise TuningError(f'{where}.freq_lock.mode 必须为 base 或 max')
             if 'scope' in cfg and cfg['scope'] not in {'rt_cpus', 'all', 'custom'}:
@@ -133,8 +133,10 @@ def validate_optimizations(opts, where='optimizations'):
                     cpu_set(cfg['cpus'])
                 except ValueError as exc:
                     raise TuningError(f'{where}.freq_lock.cpus: {exc}') from exc
-            if 'min_khz' in cfg:
+            if 'min_khz' in cfg and cfg['min_khz'] is not None:
                 _check_int(cfg['min_khz'], f'{where}.freq_lock.min_khz', minimum=100000)
+            if 'max_khz' in cfg and cfg['max_khz'] is not None:
+                _check_int(cfg['max_khz'], f'{where}.freq_lock.max_khz', minimum=100000)
         elif key == 'cstate':
             _check_unknown(cfg, {'enabled', 'max_cstate', 'scope', 'cpus'}, f'{where}.{key}')
             if 'max_cstate' in cfg:
@@ -218,7 +220,7 @@ def validate_optimizations(opts, where='optimizations'):
         elif key == 'cpu_isolation':
             _check_unknown(
                 cfg,
-                {'enabled', 'mode', 'cpus', 'nohz_full', 'rcu_nocbs', 'irqaffinity', 'iommu_pt'},
+                {'enabled', 'mode', 'cpus', 'nohz_full', 'rcu_nocbs', 'irqaffinity', 'iommu_pt', 'idle_poll'},
                 f'{where}.{key}',
             )
             if 'mode' in cfg and cfg['mode'] not in {'rt_cores', 'custom'}:
@@ -237,6 +239,8 @@ def validate_optimizations(opts, where='optimizations'):
                 _check_bool(cfg['irqaffinity'], f'{where}.cpu_isolation.irqaffinity')
             if 'iommu_pt' in cfg:
                 _check_bool(cfg['iommu_pt'], f'{where}.cpu_isolation.iommu_pt')
+            if 'idle_poll' in cfg:
+                _check_bool(cfg['idle_poll'], f'{where}.cpu_isolation.idle_poll')
 
 
 def validate_profile(data, where='<profile>'):

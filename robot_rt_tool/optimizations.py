@@ -232,6 +232,14 @@ def plan_freq_lock(ctx):
             continue
         covered.update(policy['cpus'])
         cpus_str = format_cpu_list(policy['cpus'])
+        if 'max_khz' in cfg and cfg['max_khz'] is not None and policy.get('max_freq') is not None:
+            ctx.add(file_change(
+                Path(policy['path']) / 'scaling_max_freq',
+                policy['max_freq'],
+                str(cfg['max_khz']),
+                label=f'CPU {cpus_str} 最高频率锁定 (kHz)',
+                opt_key='freq_lock',
+            ))
         ctx.add(file_change(
             Path(policy['path']) / 'scaling_min_freq',
             policy['min_freq'],
@@ -253,7 +261,6 @@ def plan_cstate(ctx):
     for cpu in target_cpus:
         states = cpuidle.get(cpu) or []
         if not states:
-            ctx.warn(f'CPU{cpu} 未检测到 cpuidle 状态目录，跳过 C-state 禁用')
             continue
         found = True
         for st in states:
@@ -269,7 +276,7 @@ def plan_cstate(ctx):
                 opt_key='cstate',
             ))
     if not found:
-        ctx.block('目标 CPU 均未发现可配置的 cpuidle C-state 接口')
+        ctx.warn('目标 CPU 未检测到 cpuidle 状态目录（可能已在 BIOS 或内核中禁用 C-state），跳过 C-state 禁用')
 
 
 def plan_nic_queues(ctx):
@@ -278,17 +285,23 @@ def plan_nic_queues(ctx):
     if not net:
         ctx.block('未绑定或未检测到目标 EtherCAT 网口')
         return
+    desired = str(cfg.get('combined', 1))
     try:
         info = ctx.host.channels(net['name'])
     except Exception as exc:
+        if desired == '1' and len(net.get('irqs') or []) <= 1:
+            ctx.warn(f"网卡 {net['name']} 驱动不支持队列数调整且当前为单中断，已满足单队列要求")
+            return
         ctx.block(f'无法读取网卡队列数参数: {exc}')
         return
     current = info['current']
     maximums = info['max']
     if 'combined' not in current:
+        if desired == '1' and len(net.get('irqs') or []) <= 1:
+            ctx.warn(f"网卡 {net['name']} 驱动不支持 combined 调整且当前为单中断，已满足单队列要求")
+            return
         ctx.block(f"网卡 {net['name']} 驱动不支持 combined 合并队列数调整")
         return
-    desired = str(cfg.get('combined', 1))
     if 'combined' in maximums and int(desired) > int(maximums['combined']):
         ctx.block(f"网卡 {net['name']} 最大支持 combined={maximums['combined']}，请求值 {desired} 超限")
         return
@@ -318,9 +331,23 @@ def plan_pause(ctx):
         ctx.block(f"网卡 {net['name']} 驱动未提供 Pause 流控参数")
         return
     target = {}
-    for key in ('autoneg', 'rx', 'tx'):
-        if key in current:
-            target[key] = 'on' if cfg.get(key, False) else 'off'
+    want_rx = 'on' if cfg.get('rx', False) else 'off'
+    want_tx = 'on' if cfg.get('tx', False) else 'off'
+    want_an = 'on' if cfg.get('autoneg', False) else 'off'
+    rx_tx_match = (
+        ('rx' not in current or current['rx'] == want_rx)
+        and ('tx' not in current or current['tx'] == want_tx)
+    )
+    if rx_tx_match:
+        # Drivers like r8169 keep Autonegotiate=on even when RX/TX pause are already off;
+        # avoid pointless autoneg writes that trigger link flap or fail readback.
+        for key, want in (('rx', want_rx), ('tx', want_tx)):
+            if key in current:
+                target[key] = want
+    else:
+        for key, want in (('autoneg', want_an), ('rx', want_rx), ('tx', want_tx)):
+            if key in current:
+                target[key] = want
     ctx.add({
         'kind': 'pause',
         'opt': 'pause',
@@ -451,7 +478,7 @@ def plan_irq(ctx):
             continue
         if ctx.plan['layout'] == 'shared' and not irq_prio_will_raise:
             tasks = ctx.report['irq_tasks'].get(irq, [])
-            if not irq_priority_above(tasks, ctx.plan['soem']['thread_priority']):
+            if tasks and not irq_priority_above(tasks, ctx.plan['soem']['thread_priority']):
                 ctx.block(f"同核布局下 IRQ {irq} 未发现优先级高于 SOEM ({ctx.plan['soem']['thread_priority']}) 的 FIFO 线程")
         ctx.add({
             'kind': 'irq',
@@ -514,7 +541,8 @@ def plan_irq_priority(ctx):
                 },
             })
     if not found:
-        ctx.block(f"未找到网口 {net['name']} 对应的 PREEMPT_RT 中断线程 (irq/<IRQ>-*)")
+        ctx.warn(f"网口 {net['name']} 未发现独立中断线程 (可能为 r8169 等 IRQF_NO_THREAD 硬中断直通驱动)，跳过 IRQ 线程优先级设置")
+        return
 
 
 def plan_napi(ctx):
@@ -603,7 +631,7 @@ def plan_housekeeping(ctx):
     if cfg.get('isolate_workqueue', True):
         possible = set(ctx.report.get('possible_cpus') or [row['cpu'] for row in ctx.report['topology']])
         topo_by_cpu = {row['cpu']: row for row in ctx.report['topology']}
-        excluded = set()
+        excluded = set(ctx.report['kernel'].get('isolated_cpus') or [])
         for cpu in ctx.target_rt_cpus():
             row = topo_by_cpu.get(cpu)
             excluded.update(row['siblings'] if row and row['siblings'] else [cpu])
@@ -667,6 +695,7 @@ def plan_cpu_isolation(ctx):
         rcu_nocbs=cfg.get('rcu_nocbs', True),
         irqaffinity_cpus=irqaffinity_cpus,
         iommu_pt=cfg.get('iommu_pt', False),
+        idle_poll=cfg.get('idle_poll', False),
     )
     current_content = optional(ctx.host.grub_dropin_path()) if grub['present'] else None
     ctx.plan['isolation_cpus'] = target_cpus

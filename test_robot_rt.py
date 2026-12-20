@@ -754,6 +754,42 @@ class RobotRTTests(unittest.TestCase):
                 self.assertEqual(fx.channels_state['combined'], '1')
                 self.assertEqual(fx.kernel_tasks[544]['priority'], 95)
 
+    def test_lowjitter_handles_single_queue_r8169_and_disabled_cpuidle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fx = FakeHostFixture(root)
+            # Remove cpuidle directories (simulating BIOS-disabled C-states / current_driver=none)
+            for c in range(10):
+                cpuidle_dir = fx.sys / f'devices/system/cpu/cpu{c}/cpuidle'
+                if cpuidle_dir.exists():
+                    for p in sorted(cpuidle_dir.rglob('*'), reverse=True):
+                        p.unlink() if p.is_file() else p.rmdir()
+                    cpuidle_dir.rmdir()
+            # Simulate r8169: single IRQ with IRQF_NO_THREAD (no irq/<IRQ>-* thread) and Autonegotiate=on with RX/TX off
+            fx.kernel_tasks.pop(544, None)
+            fx.pause_state = {'autoneg': 'on', 'rx': 'off', 'tx': 'off'}
+            tpl = load_json(Path(__file__).with_name('configs') / 'templates/ethercat-lowjitter.json')
+            with patch('robot_rt_tool.linux.os.sched_getaffinity', return_value=set(range(10))), \
+                    patch.object(fx.host, 'channels', side_effect=TuningError('Operation not supported')):
+                profile = build_host_profile(fx.host, tpl, name='ipc-r8169')
+                profile['optimizations']['napi']['threaded'] = True
+                profile['optimizations']['napi']['priority'] = 90
+                profile['optimizations']['turbo']['disabled'] = False
+                profile['optimizations']['freq_lock'].update({'min_khz': 3600000, 'max_khz': 3600000})
+                profile['optimizations']['cpu_isolation'].update({'enabled': True, 'idle_poll': True})
+                plan, _ = create_plan(fx.host, profile)
+                self.assertEqual(plan['blockers'], [])
+                self.assertTrue(any('单队列' in w for w in plan['warnings']))
+                self.assertTrue(any('cpuidle' in w for w in plan['warnings']))
+                self.assertTrue(any('IRQF_NO_THREAD' in w for w in plan['warnings']))
+                res = apply(fx.host, fx.journal, plan)
+                self.assertTrue(res['ok'])
+                grub_text = (fx.root / 'etc/default/grub.d/90-robot-rt.cfg').read_text()
+                self.assertIn('iommu=pt', grub_text)
+                self.assertIn('idle=poll', grub_text)
+                self.assertEqual((fx.sys / 'devices/system/cpu/cpufreq/policy2/scaling_max_freq').read_text().strip(), '3600000')
+                self.assertEqual((fx.sys / 'devices/system/cpu/cpufreq/policy2/scaling_min_freq').read_text().strip(), '3600000')
+
 
 if __name__ == '__main__':
     unittest.main()

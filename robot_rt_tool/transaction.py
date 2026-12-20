@@ -198,7 +198,7 @@ def verify(host, state, observe=0):
         names = host.task_names()
         for change in irq_changes:
             tasks = host.irq_tasks(change['irq'], names)
-            if not irq_priority_above(tasks, plan['soem']['thread_priority']):
+            if tasks and not irq_priority_above(tasks, plan['soem']['thread_priority']):
                 errors.append(f"IRQ {change['irq']} 缺少优先级高于 SOEM 的 FIFO 线程")
 
     if 'napi' in plan.get('selected', []) and plan.get('napi_threaded', True) and actual_net is not None:
