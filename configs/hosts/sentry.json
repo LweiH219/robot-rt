@@ -28,12 +28,14 @@
     },
     "turbo": {
       "enabled": true,
-      "disabled": true
+      "disabled": false
     },
     "freq_lock": {
       "enabled": true,
       "mode": "base",
-      "scope": "rt_cpus"
+      "scope": "rt_cpus",
+      "min_khz": 2600000,
+      "max_khz": 2600000
     },
     "cstate": {
       "enabled": true,
