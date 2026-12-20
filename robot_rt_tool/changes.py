@@ -36,6 +36,12 @@ def change_label(change):
         return change.get('label') or f"NAPI 线程 TID {change['tid']}"
     if kind == 'irqbalance':
         return 'irqbalance CPU 避让规则'
+    if kind == 'apt_auto_upgrades':
+        return 'APT 自动升级配置 (20auto-upgrades)'
+    if kind == 'systemd_unit':
+        return f"systemd 自动升级单元 ({change['unit']})"
+    if kind == 'snap_livepatch':
+        return 'Canonical Livepatch 服务'
     if kind == 'grub_isolation':
         return 'GRUB 内核 CPU 隔离配置'
     return kind
@@ -96,13 +102,22 @@ def read_change(host, plan, change, optional_value=False):
         state = host.irqbalance_state()
         raw = state['banned_cpulist']
         value = format_cpu_list(cpu_set(raw)) if raw else None
+    elif kind == 'apt_auto_upgrades':
+        path = host.apt_auto_upgrades_path()
+        value = path.read_text(encoding='utf-8') if path.is_file() else None
+    elif kind == 'systemd_unit':
+        value = host.unit_state(change['unit'])
+    elif kind == 'snap_livepatch':
+        value = host.livepatch_state()
     elif kind == 'grub_isolation':
         path = host.grub_dropin_path()
         value = path.read_text(encoding='utf-8') if path.is_file() else None
     else:
         raise TuningError(f'未知变更类型: {kind}')
 
-    if value is None and not optional_value and kind not in {'irqbalance', 'grub_isolation', 'irq_deferred', 'irq_priority_deferred'}:
+    if value is None and not optional_value and kind not in {
+        'irqbalance', 'apt_auto_upgrades', 'grub_isolation', 'irq_deferred', 'irq_priority_deferred',
+    }:
         raise TuningError(f'无法读取 {change_label(change)}')
     return value
 
@@ -125,6 +140,12 @@ def set_change(host, plan, change, value, *, original_content=None):
         host.set_task(change['tid'], value)
     elif kind == 'irqbalance':
         host.set_irqbalance_banned_cpus(value, original_content=original_content)
+    elif kind == 'apt_auto_upgrades':
+        host.write_apt_auto_upgrades(value)
+    elif kind == 'systemd_unit':
+        host.set_unit_state(change['unit'], value)
+    elif kind == 'snap_livepatch':
+        host.set_livepatch_state(value)
     elif kind == 'grub_isolation':
         host.write_grub_dropin(value)
     else:

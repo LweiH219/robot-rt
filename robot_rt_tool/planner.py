@@ -98,6 +98,7 @@ def probe(host, interface_identity=None):
         'irqbalance': host.irqbalance_state(names),
         'housekeeping': host.housekeeping_state(),
         'ktimers': host.ktimers_tasks(online_cpus, names),
+        'auto_updates': host.auto_updates_state(),
         'grub': host.grub_isolation_state(),
         'interfaces': interfaces,
         'interface': None,

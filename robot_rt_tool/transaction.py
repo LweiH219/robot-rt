@@ -33,7 +33,7 @@ def _readback_after_write(host, plan, change, expected, *, optional_value=False,
     actual = read_change(host, plan, change, optional_value=optional_value)
     if matches(change, actual, expected):
         return actual
-    if change['kind'] in {'file', 'cpumask', 'channels', 'pause', 'coalesce'} and wait_seconds > 0:
+    if change['kind'] in {'file', 'cpumask', 'channels', 'pause', 'coalesce', 'systemd_unit', 'snap_livepatch'} and wait_seconds > 0:
         deadline = time.monotonic() + wait_seconds
         while time.monotonic() < deadline:
             time.sleep(0.02)
@@ -44,7 +44,8 @@ def _readback_after_write(host, plan, change, expected, *, optional_value=False,
 
 
 def _apply_one(host, journal, state, plan, change):
-    before = read_change(host, plan, change, optional_value=(change['kind'] in {'irqbalance', 'grub_isolation'}))
+    opt_val = change['kind'] in {'irqbalance', 'apt_auto_upgrades', 'grub_isolation'}
+    before = read_change(host, plan, change, optional_value=opt_val)
     if matches(change, before, change['after']):
         journal.event('change_skipped', state['id'], target=change_label(change), value=before)
         return False
@@ -64,7 +65,7 @@ def _apply_one(host, journal, state, plan, change):
     set_change(host, plan, change, change['after'])
     actual = _readback_after_write(
         host, plan, change, change['after'],
-        optional_value=(change['kind'] in {'irqbalance', 'grub_isolation'}),
+        optional_value=opt_val,
     )
     if not matches(change, actual, change['after']):
         raise TuningError(f"{change_label(change)} 写入后回读不匹配: 期望 {change['after']}，实际 {actual}")
@@ -326,7 +327,7 @@ def rollback(host, journal, state=None, *, force=False):
             set_change(host, plan, change, before, original_content=change.get('original_content'))
             after_restore = _readback_after_write(
                 host, plan, change, before,
-                optional_value=(kind in {'irqbalance', 'grub_isolation'}),
+                optional_value=(kind in {'irqbalance', 'apt_auto_upgrades', 'grub_isolation'}),
             )
             if not matches(change, after_restore, before):
                 raise TuningError(f'恢复后回读不匹配: 期望 {before!r}，实际 {after_restore!r}')

@@ -83,9 +83,9 @@ sudo python3 robot_rt.py menu
 
 | 按键          | 功能                                                                                            |
 | ------------- | ----------------------------------------------------------------------------------------------- |
-| `1`–`17` | 切换对应优化项开关（实时显示 `已符合` / `已生效` / `待调整` / `待重启生效` / `阻塞`） |
+| `1`–`18` | 切换对应优化项开关（实时显示 `已符合` / `已生效` / `待调整` / `待重启生效` / `阻塞`） |
 | `p`         | 预览全部底层变更、阻塞项/注意事项及 SOEM `master_config.yaml` 配置片段                        |
-| `a`         | 事务式应用（本次启动生效；若启用第 17 项 `cpu_isolation` 会同步更新 GRUB）                    |
+| `a`         | 事务式应用（本次启动生效；若启用第 18 项 `cpu_isolation` 会同步更新 GRUB）                    |
 | `v 5`       | 回读核验并被动观测 5 秒网卡 IRQ 投递是否全部落在目标核                                          |
 | `r`         | 按逆序安全回滚本次启动的运行时变更                                                              |
 | `b`         | 安装/更新 systemd 开机固化服务（修改配置后记得按 `b` 同步到开机固化）                         |
@@ -115,7 +115,7 @@ sudo python3 robot_rt.py verify --observe 5
 sudo python3 robot_rt.py boot-install --host $(hostname)
 ```
 
-> **如果启用了第 17 项 `cpu_isolation`（GRUB 内核隔离）**：
+> **如果启用了第 18 项 `cpu_isolation`（GRUB 内核隔离）**：
 >
 > 1. 建议先在 `smt=on` 状态下执行 `apply`（保证 GRUB 完整隔离目标物理核及其 SMT 同胞核，如 `2-3`），再执行 `boot-install`。
 > 2. 重启工控机（`sudo reboot`）使内核参数生效；开机后 `robot-rt-boot.service` 会自动完成全部运行时调优。
@@ -205,7 +205,7 @@ sudo cyclictest -m -t 1 -p 80 -a 2 -i 1000 -D 10s -q
 
 ---
 
-## 5. 支持的 17 项实时调优
+## 5. 支持的 18 项实时调优
 
 | 编号 | 作用域           | Key               | 优化项                    | 底层机制与核验                                                                                                                                                                 |
 | ---: | ---------------- | ----------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -225,7 +225,8 @@ sudo cyclictest -m -t 1 -p 80 -a 2 -i 1000 -D 10s -q
 |   14 | 运行时           | `irq_priority`  | 网卡 IRQ 线程 FIFO 优先级 | 提升 `irq/<IRQ>-*` PREEMPT_RT 中断线程至高优先级（默认 `FIFO 95`；`IRQF_NO_THREAD` 驱动自动跳过）                                                                        |
 |   15 | 运行时           | `napi`          | Threaded NAPI 开关与调度  | `/sys/class/net/<iface>/threaded`（支持 `threaded=true` 绑核提权或 `threaded=false` 同核直通）                                                                           |
 |   16 | 运行时           | `housekeeping`  | 内核实时降噪              | `ktimers/<cpu>` 提至 `FIFO 85`、`vm.stat_interval=120`、关看门狗、非绑定 `workqueue`/`writeback` 移出实时核与隔离核                                                  |
-|   17 | **需重启** | `cpu_isolation` | GRUB 内核 CPU 隔离        | 写入受控文件 `/etc/default/grub.d/90-robot-rt.cfg`（`isolcpus` / `nohz_full` / `rcu_nocbs` / 可选 `irqaffinity`、`iommu=pt`、`idle=poll`）并执行 `update-grub` |
+|   17 | 运行时           | `auto_updates`  | 关闭自动升级与 Livepatch  | 关闭 `20auto-upgrades`、`unattended-upgrades`、`apt-daily*.timer` 与 `canonical-livepatch`，防止后台静默升级内核或触发重启                                                 |
+|   18 | **需重启** | `cpu_isolation` | GRUB 内核 CPU 隔离        | 写入受控文件 `/etc/default/grub.d/90-robot-rt.cfg`（`isolcpus` / `nohz_full` / `rcu_nocbs` / 可选 `irqaffinity`、`iommu=pt`、`idle=poll`）并执行 `update-grub` |
 
 ---
 
@@ -281,7 +282,7 @@ python3 robot_rt.py profile import /tmp/team-lowjitter.json
 | `robot_rt_tool/menu.py`                      | 纯标准库一屏中文交互菜单                                       |
 | `robot_rt_tool/profile.py`                   | 零依赖 JSON 模板与本机硬件绑定配置校验                         |
 | `robot_rt_tool/planner.py`                   | 硬件探测、P/E+SMT 智能选核与 SOEM 配置片段生成                 |
-| `robot_rt_tool/optimizations.py`             | 17 项优化的统一注册表与实时合规状态评估                        |
+| `robot_rt_tool/optimizations.py`             | 18 项优化的统一注册表与实时合规状态评估                        |
 | `robot_rt_tool/changes.py`、`linux.py`     | Linux sysfs/procfs/ethtool/irqbalance/GRUB 读写原语            |
 | `robot_rt_tool/transaction.py`、`state.py` | 事务应用、异步回读收敛、被动 IRQ 核验、漂移保护回滚与审计日志  |
 | `robot_rt_tool/boot.py`                      | systemd 开机固化（`ExecStart` 重放 + `ExecStop` 自动回滚） |

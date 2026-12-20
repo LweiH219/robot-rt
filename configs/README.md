@@ -36,6 +36,7 @@
 | `irq_priority` | `priority: 95` 提升 `irq/<IRQ>-*` PREEMPT_RT 中断线程优先级；硬中断直通驱动（如 `r8169`）自动跳过。 |
 | `napi` | `threaded: false`（`igc` 同核直通推荐）或 `threaded: true, priority: 90`（分核或 `r8169` 同核推荐）。 |
 | `housekeeping` | `ktimers_priority: 85`、`vm_stat_interval: 120`、`disable_watchdog: true`、`isolate_workqueue: true`（自动避开实时核及内核既有隔离核）。 |
+| `auto_updates` | `disable_apt: true`（停用 `20auto-upgrades`、`unattended-upgrades`、`apt-daily*.timer`）、`disable_livepatch: true`（停用 `canonical-livepatch`）；未安装的组件自动跳过。 |
 | `cpu_isolation` | `mode: "rt_cores" \| "custom"`、`nohz_full: true`、`rcu_nocbs: true`、`irqaffinity: true`、`iommu_pt: true`（开启 `iommu=pt` 消除 IOVA 刷新抖动）、`idle_poll: true`（仅当 `cpuidle=none` 时建议开启 `idle=poll`）。 |
 
 ---

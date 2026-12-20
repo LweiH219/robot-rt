@@ -80,6 +80,11 @@
       "disable_watchdog": true,
       "isolate_workqueue": true
     },
+    "auto_updates": {
+      "enabled": true,
+      "disable_apt": true,
+      "disable_livepatch": true
+    },
     "cpu_isolation": {
       "enabled": false,
       "mode": "rt_cores",

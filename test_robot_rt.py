@@ -38,6 +38,12 @@ class FakeHostFixture:
         self.coalesce_state = {'rx-usecs': '100', 'tx-usecs': '100', 'rx-frames': '8', 'adaptive-rx': 'on'}
         self.channels_state = {'max_combined': '4', 'combined': '4'}
         self.pause_state = {'autoneg': 'on', 'rx': 'on', 'tx': 'off'}
+        self.systemd_units = {
+            'unattended-upgrades.service': {'enabled': True, 'active': True},
+            'apt-daily.timer': {'enabled': True, 'active': True},
+            'apt-daily-upgrade.timer': {'enabled': True, 'active': True},
+        }
+        self.livepatch = {'enabled': True, 'active': True}
         self.napi_tasks = {}  # tid -> {'name', 'start_time', 'cpus', 'policy', 'priority'}
         self.kernel_tasks = {}  # tid -> {'name', 'start_time', 'cpus', 'policy', 'priority'}
         self.interrupt_counts = {44: {cpu: 0 for cpu in range(10)}}
@@ -54,6 +60,10 @@ class FakeHostFixture:
         _put(self.proc / 'sys/kernel/watchdog', '1\n')
         _put(self.sys / 'devices/virtual/workqueue/cpumask', '3ff\n')
         _put(self.sys / 'bus/workqueue/devices/writeback/cpumask', '3ff\n')
+        _put(
+            self.root / 'etc/apt/apt.conf.d/20auto-upgrades',
+            'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n',
+        )
         _put(self.proc / 'cpuinfo', 'vendor_id : GenuineIntel\nmodel name : Intel Core i7-13620H\n')
 
         # Hybrid topology: P-core sibling pairs (0,1), (2,3), (4,5), (6,7) + E-cores (8,9)
@@ -243,18 +253,63 @@ class FakeHostFixture:
             return json.dumps([{'dev': 'enp9s0', 'dst': 'default', 'type': 'unicast'}])
         if args[0] == 'systemctl':
             if args[1] == 'enable':
-                unit = self.root / 'etc/systemd/system' / args[2]
-                link = unit.parent / 'multi-user.target.wants' / args[2]
-                link.parent.mkdir(parents=True, exist_ok=True)
-                if link.exists() or link.is_symlink():
-                    link.unlink()
-                link.symlink_to(unit)
+                unit_name = args[-1]
+                if unit_name in self.systemd_units:
+                    self.systemd_units[unit_name]['enabled'] = True
+                    if '--now' in args:
+                        self.systemd_units[unit_name]['active'] = True
+                else:
+                    unit = self.root / 'etc/systemd/system' / unit_name
+                    link = unit.parent / 'multi-user.target.wants' / unit_name
+                    link.parent.mkdir(parents=True, exist_ok=True)
+                    if link.exists() or link.is_symlink():
+                        link.unlink()
+                    link.symlink_to(unit)
             elif args[1] == 'disable':
-                unit = self.root / 'etc/systemd/system' / args[-1]
-                link = unit.parent / 'multi-user.target.wants' / args[-1]
-                link.unlink(missing_ok=True)
+                unit_name = args[-1]
+                if unit_name in self.systemd_units:
+                    self.systemd_units[unit_name]['enabled'] = False
+                    if '--now' in args:
+                        self.systemd_units[unit_name]['active'] = False
+                else:
+                    unit = self.root / 'etc/systemd/system' / unit_name
+                    link = unit.parent / 'multi-user.target.wants' / unit_name
+                    link.unlink(missing_ok=True)
+            elif args[1] == 'start' and args[-1] in self.systemd_units:
+                self.systemd_units[args[-1]]['active'] = True
+            elif args[1] == 'stop' and args[-1] in self.systemd_units:
+                self.systemd_units[args[-1]]['active'] = False
             elif args[1] == 'show':
-                return 'inactive\n'
+                unit_name = args[-1]
+                if unit_name in self.systemd_units:
+                    st = self.systemd_units[unit_name]
+                    return (
+                        f"LoadState=loaded\n"
+                        f"UnitFileState={'enabled' if st['enabled'] else 'disabled'}\n"
+                        f"ActiveState={'active' if st['active'] else 'inactive'}\n"
+                    )
+                if '--value' in args:
+                    return 'inactive\n'
+                return 'LoadState=not-found\nUnitFileState=\nActiveState=inactive\n'
+            return ''
+        if args[0] == 'snap':
+            if args[1] == 'services':
+                if self.livepatch is None:
+                    raise TuningError('error: snap "canonical-livepatch" not found')
+                st = self.livepatch
+                return (
+                    'Service                                   Startup   Current   Notes\n'
+                    f"canonical-livepatch.canonical-livepatchd  {'enabled' if st['enabled'] else 'disabled'}  "
+                    f"{'active' if st['active'] else 'inactive'}  -\n"
+                )
+            if args[1] == 'stop':
+                self.livepatch['active'] = False
+                if '--disable' in args:
+                    self.livepatch['enabled'] = False
+            elif args[1] == 'start':
+                self.livepatch['active'] = True
+                if '--enable' in args:
+                    self.livepatch['enabled'] = True
             return ''
         if args[0] in {'update-grub', 'grub-mkconfig'}:
             return 'Generating grub configuration file ...\n'
@@ -331,6 +386,11 @@ class FakeHostFixture:
 
             def refresh_grub(self):
                 fixture._runner('update-grub')
+
+            def livepatch_state(self):
+                if fixture.livepatch is None:
+                    return None
+                return dict(fixture.livepatch)
 
         return FakeLinux()
 
@@ -719,6 +779,12 @@ class RobotRTTests(unittest.TestCase):
                 self.assertEqual((fx.sys / 'devices/virtual/workqueue/cpumask').read_text().strip(), '3f3')
                 self.assertEqual((fx.sys / 'bus/workqueue/devices/writeback/cpumask').read_text().strip(), '3f3')
 
+                # Verify auto_updates disabled APT auto-upgrades, systemd timers, and Canonical Livepatch
+                self.assertIn('Unattended-Upgrade "0"', (fx.root / 'etc/apt/apt.conf.d/20auto-upgrades').read_text())
+                for unit in ('unattended-upgrades.service', 'apt-daily.timer', 'apt-daily-upgrade.timer'):
+                    self.assertEqual(fx.systemd_units[unit], {'enabled': False, 'active': False})
+                self.assertEqual(fx.livepatch, {'enabled': False, 'active': False})
+
                 # Passive IRQ observe on newly allocated IRQs 44 & 45
                 state = fx.journal.load()
                 def bump_irqs(_):
@@ -741,6 +807,9 @@ class RobotRTTests(unittest.TestCase):
                 self.assertEqual(fx.kernel_tasks[302]['priority'], 1)
                 self.assertEqual((fx.proc / 'sys/vm/stat_interval').read_text().strip(), '1')
                 self.assertEqual((fx.sys / 'devices/virtual/workqueue/cpumask').read_text().strip(), '3ff')
+                self.assertIn('Unattended-Upgrade "1"', (fx.root / 'etc/apt/apt.conf.d/20auto-upgrades').read_text())
+                self.assertEqual(fx.systemd_units['apt-daily.timer'], {'enabled': True, 'active': True})
+                self.assertEqual(fx.livepatch, {'enabled': True, 'active': True})
 
                 # Boot install + boot_apply must succeed cleanly even after isolcpus reboot
                 # (where systemd's default sched_getaffinity excludes isolated CPUs 2-3)

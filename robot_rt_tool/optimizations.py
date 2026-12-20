@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Callable
 
 from .changes import effective_irq_matches, matches
-from .linux import RT_RUNTIME_REL, optional
+from .linux import APT_AUTO_UPGRADES_DISABLED, RT_RUNTIME_REL, optional
 from .state import cpu_set, format_cpu_list, format_cpumask
 
 
@@ -660,6 +660,38 @@ def plan_housekeeping(ctx):
         ctx.block('当前主机未发现可配置的内核降噪接口 (ktimers / vm.stat_interval / watchdog / workqueue)')
 
 
+def plan_auto_updates(ctx):
+    cfg = ctx.opts['auto_updates']
+    au = ctx.report.get('auto_updates', {})
+    if cfg.get('disable_apt', True):
+        apt_units = au.get('units') or {}
+        if au.get('apt_config_present') or apt_units:
+            ctx.add({
+                'kind': 'apt_auto_upgrades',
+                'opt': 'auto_updates',
+                'path': au.get('apt_config_path'),
+                'current': au.get('apt_config'),
+                'after': APT_AUTO_UPGRADES_DISABLED,
+            })
+        for unit, state in apt_units.items():
+            ctx.add({
+                'kind': 'systemd_unit',
+                'opt': 'auto_updates',
+                'unit': unit,
+                'current': state,
+                'after': {'enabled': False, 'active': False},
+            })
+    if cfg.get('disable_livepatch', True):
+        lp = au.get('livepatch')
+        if lp is not None:
+            ctx.add({
+                'kind': 'snap_livepatch',
+                'opt': 'auto_updates',
+                'current': lp,
+                'after': {'enabled': False, 'active': False},
+            })
+
+
 def plan_cpu_isolation(ctx):
     cfg = ctx.opts['cpu_isolation']
     grub = ctx.report['grub']
@@ -745,6 +777,7 @@ OPTIMIZATIONS = (
     Optimization('irq_priority', '网卡 IRQ 线程 FIFO 优先级', 'runtime', 'irq/<IRQ>-* SCHED_FIFO', plan_irq_priority, net=True),
     Optimization('napi', 'Threaded NAPI 开关与调度', 'runtime', '/sys/class/net/<网口>/threaded 与 NAPI 线程调度', plan_napi, net=True),
     Optimization('housekeeping', '内核实时降噪 (ktimers/看门狗/WQ)', 'runtime', 'ktimers + vm.stat_interval + watchdog + workqueue', plan_housekeeping),
+    Optimization('auto_updates', '关闭自动升级与 Livepatch', 'runtime', '20auto-upgrades / apt-daily / canonical-livepatch', plan_auto_updates),
     Optimization('cpu_isolation', 'GRUB 内核 CPU 隔离（需重启）', 'boot', '/etc/default/grub.d/90-robot-rt.cfg', plan_cpu_isolation),
 )
 
@@ -758,6 +791,8 @@ def evaluate_item_status(ctx, opt, changes, blockers):
     if not changes:
         if opt.key == 'irqbalance' and not ctx.report['irqbalance']['running']:
             return {'status': '已符合', 'reason': 'irqbalance 未运行'}
+        if opt.key == 'auto_updates':
+            return {'status': '已符合', 'reason': '未检测到自动升级或 Livepatch 服务'}
         return {'status': '已符合'}
 
     if opt.key == 'cpu_isolation':
@@ -774,7 +809,7 @@ def evaluate_item_status(ctx, opt, changes, blockers):
     if any(change['kind'] in {'irq_deferred', 'irq_priority_deferred'} for change in changes):
         return {'status': '待调整', 'reason': '网口链路/队列就绪后自动绑定'}
 
-    if any(change.get('current') is None and change['kind'] != 'irqbalance' for change in changes):
+    if any(change.get('current') is None and change['kind'] not in {'irqbalance', 'apt_auto_upgrades'} for change in changes):
         return {'status': '无法核验', 'reason': '缺少当前值'}
 
     ok = all(matches(change, change.get('current'), change['after']) for change in changes)

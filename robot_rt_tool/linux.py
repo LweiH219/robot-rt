@@ -23,6 +23,16 @@ NMI_WATCHDOG_REL = Path('sys/kernel/nmi_watchdog')
 WATCHDOG_REL = Path('sys/kernel/watchdog')
 WQ_CPUMASK_REL = Path('devices/virtual/workqueue/cpumask')
 WB_CPUMASK_REL = Path('bus/workqueue/devices/writeback/cpumask')
+APT_AUTO_UPGRADES_REL = Path('etc/apt/apt.conf.d/20auto-upgrades')
+APT_AUTO_UPGRADE_UNITS = (
+    'unattended-upgrades.service',
+    'apt-daily.timer',
+    'apt-daily-upgrade.timer',
+)
+APT_AUTO_UPGRADES_DISABLED = (
+    'APT::Periodic::Update-Package-Lists "0";\n'
+    'APT::Periodic::Unattended-Upgrade "0";\n'
+)
 
 
 def optional(path):
@@ -747,3 +757,102 @@ class Linux:
         except TuningError:
             return False
         return state in {'active', 'activating', 'reloading', 'deactivating'}
+
+    # --- Automatic upgrades & Canonical Livepatch ---
+
+    def apt_auto_upgrades_path(self):
+        return self.root / APT_AUTO_UPGRADES_REL
+
+    def write_apt_auto_upgrades(self, content):
+        path = self.apt_auto_upgrades_path()
+        if content is None:
+            path.unlink(missing_ok=True)
+        else:
+            atomic_write(path, content, mode=0o644)
+
+    def unit_state(self, unit):
+        """Return {'enabled': bool, 'active': bool} for an installed systemd unit, or None."""
+        if not (self.root / 'run/systemd/system').is_dir():
+            return None
+        try:
+            out = self.run_cmd(
+                'systemctl', 'show', '--no-pager',
+                '-p', 'LoadState', '-p', 'UnitFileState', '-p', 'ActiveState', unit,
+            )
+        except TuningError:
+            return None
+        props = {}
+        for line in out.splitlines():
+            key, sep, val = line.partition('=')
+            if sep:
+                props[key.strip()] = val.strip()
+        if props.get('LoadState') in {None, '', 'not-found'}:
+            return None
+        enabled = props.get('UnitFileState') in {'enabled', 'enabled-runtime'}
+        active = props.get('ActiveState') in {'active', 'activating', 'reloading'}
+        return {'enabled': enabled, 'active': active}
+
+    def set_unit_state(self, unit, desired):
+        """Enable/disable and start/stop a systemd unit to match desired {'enabled', 'active'}."""
+        want_en = bool(desired.get('enabled', False))
+        want_act = bool(desired.get('active', False))
+        if not want_en and not want_act:
+            self.run_cmd('systemctl', 'disable', '--now', unit, timeout=30)
+            return
+        if want_en and want_act:
+            self.run_cmd('systemctl', 'enable', '--now', unit, timeout=30)
+            return
+        if want_en:
+            self.run_cmd('systemctl', 'enable', unit, timeout=30)
+            self.run_cmd('systemctl', 'stop', unit, timeout=30)
+        else:
+            self.run_cmd('systemctl', 'disable', unit, timeout=30)
+            self.run_cmd('systemctl', 'start', unit, timeout=30)
+
+    def livepatch_state(self):
+        """Return {'enabled': bool, 'active': bool} for canonical-livepatch snap, or None."""
+        if not shutil.which('snap'):
+            return None
+        try:
+            out = self.run_cmd('snap', 'services', 'canonical-livepatch', timeout=10)
+        except TuningError:
+            return None
+        for line in out.splitlines()[1:]:
+            parts = line.split()
+            if len(parts) >= 3 and parts[0].startswith('canonical-livepatch'):
+                return {
+                    'enabled': parts[1] == 'enabled',
+                    'active': parts[2] == 'active',
+                }
+        return None
+
+    def set_livepatch_state(self, desired):
+        want_en = bool(desired.get('enabled', False))
+        want_act = bool(desired.get('active', False))
+        if not want_en and not want_act:
+            self.run_cmd('snap', 'stop', '--disable', 'canonical-livepatch', timeout=30)
+            return
+        if want_en and want_act:
+            self.run_cmd('snap', 'start', '--enable', 'canonical-livepatch', timeout=30)
+            return
+        if want_en:
+            self.run_cmd('snap', 'start', '--enable', 'canonical-livepatch', timeout=30)
+            self.run_cmd('snap', 'stop', 'canonical-livepatch', timeout=30)
+        else:
+            self.run_cmd('snap', 'stop', '--disable', 'canonical-livepatch', timeout=30)
+            self.run_cmd('snap', 'start', 'canonical-livepatch', timeout=30)
+
+    def auto_updates_state(self):
+        apt_path = self.apt_auto_upgrades_path()
+        units = {}
+        for unit in APT_AUTO_UPGRADE_UNITS:
+            st = self.unit_state(unit)
+            if st is not None:
+                units[unit] = st
+        return {
+            'apt_config_path': str(apt_path),
+            'apt_config_present': apt_path.is_file(),
+            'apt_config': apt_path.read_text(encoding='utf-8') if apt_path.is_file() else None,
+            'units': units,
+            'livepatch': self.livepatch_state(),
+        }

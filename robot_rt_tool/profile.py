@@ -12,7 +12,7 @@ VALID_LAYOUTS = {'split', 'shared'}
 VALID_OPT_KEYS = {
     'link_up', 'governor', 'turbo', 'freq_lock', 'cstate',
     'nic_queues', 'pause', 'coalesce', 'irq', 'irq_priority', 'napi',
-    'epp', 'smt', 'rt_throttling', 'irqbalance', 'housekeeping', 'cpu_isolation',
+    'epp', 'smt', 'rt_throttling', 'irqbalance', 'housekeeping', 'auto_updates', 'cpu_isolation',
 }
 IDENTITY_FIELDS = ('pci_address', 'permanent_mac', 'device_path', 'vendor_id', 'device_id')
 
@@ -40,6 +40,11 @@ def default_optimizations():
             'vm_stat_interval': 120,
             'disable_watchdog': True,
             'isolate_workqueue': True,
+        },
+        'auto_updates': {
+            'enabled': False,
+            'disable_apt': True,
+            'disable_livepatch': True,
         },
         'cpu_isolation': {
             'enabled': False,
@@ -199,6 +204,12 @@ def validate_optimizations(opts, where='optimizations'):
                 _check_bool(cfg['disable_watchdog'], f'{where}.housekeeping.disable_watchdog')
             if 'isolate_workqueue' in cfg:
                 _check_bool(cfg['isolate_workqueue'], f'{where}.housekeeping.isolate_workqueue')
+        elif key == 'auto_updates':
+            _check_unknown(cfg, {'enabled', 'disable_apt', 'disable_livepatch'}, f'{where}.{key}')
+            if 'disable_apt' in cfg:
+                _check_bool(cfg['disable_apt'], f'{where}.auto_updates.disable_apt')
+            if 'disable_livepatch' in cfg:
+                _check_bool(cfg['disable_livepatch'], f'{where}.auto_updates.disable_livepatch')
         elif key == 'epp':
             _check_unknown(cfg, {'enabled', 'value', 'scope'}, f'{where}.{key}')
             if 'value' in cfg and (not isinstance(cfg['value'], str) or not cfg['value']):
