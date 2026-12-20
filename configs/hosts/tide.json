@@ -1,0 +1,108 @@
+{
+  "schema_version": 1,
+  "kind": "host",
+  "name": "tide",
+  "template": "ethercat-lowjitter",
+  "description": "基于模板 ethercat-lowjitter 在 tide 上生成",
+  "layout": "shared",
+  "soem_cpu": 2,
+  "net_cpu": 2,
+  "soem_priority": 40,
+  "napi_priority": 90,
+  "interface": {
+    "name": "enp3s0",
+    "pci_address": "0000:03:00.0",
+    "permanent_mac": "68:1d:ef:5f:3f:ff",
+    "device_path": "/sys/devices/pci0000:00/0000:00:1c.0/0000:03:00.0",
+    "vendor_id": "0x10ec",
+    "device_id": "0x8168"
+  },
+  "optimizations": {
+    "link_up": {
+      "enabled": true,
+      "allow_routed": true
+    },
+    "governor": {
+      "enabled": true,
+      "value": "performance",
+      "scope": "rt_cpus"
+    },
+    "turbo": {
+      "enabled": true,
+      "disabled": false
+    },
+    "freq_lock": {
+      "enabled": true,
+      "mode": "base",
+      "scope": "rt_cpus",
+      "min_khz": 3600000,
+      "max_khz": 3600000
+    },
+    "cstate": {
+      "enabled": true,
+      "max_cstate": 0,
+      "scope": "all"
+    },
+    "nic_queues": {
+      "enabled": true,
+      "combined": 1
+    },
+    "pause": {
+      "enabled": true,
+      "autoneg": false,
+      "rx": false,
+      "tx": false
+    },
+    "coalesce": {
+      "enabled": true,
+      "rx_usecs": 0,
+      "rx_frames": 1,
+      "adaptive_rx": false,
+      "tx_usecs": 0
+    },
+    "irq": {
+      "enabled": true
+    },
+    "irq_priority": {
+      "enabled": true,
+      "priority": 95
+    },
+    "napi": {
+      "enabled": true,
+      "threaded": true,
+      "priority": 90
+    },
+    "epp": {
+      "enabled": true,
+      "value": "performance",
+      "scope": "rt_cpus"
+    },
+    "smt": {
+      "enabled": true,
+      "enabled_state": false
+    },
+    "rt_throttling": {
+      "enabled": false,
+      "runtime_us": -1
+    },
+    "irqbalance": {
+      "enabled": true
+    },
+    "housekeeping": {
+      "enabled": true,
+      "ktimers_priority": 85,
+      "vm_stat_interval": 120,
+      "disable_watchdog": true,
+      "isolate_workqueue": true
+    },
+    "cpu_isolation": {
+      "enabled": true,
+      "mode": "rt_cores",
+      "nohz_full": true,
+      "rcu_nocbs": true,
+      "irqaffinity": true,
+      "iommu_pt": true,
+      "idle_poll": true
+    }
+  }
+}

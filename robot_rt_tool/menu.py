@@ -119,24 +119,34 @@ def _pick_or_init_host(host, journal, manager, initial_ref=None):
 
     profiles = manager.list_profiles()
     hosts = profiles['hosts']
-    if len(hosts) == 1:
+    local_host = (probe(host)['kernel']['host'].split('.')[0] or '').lower()
+    active_boot_name = None
+    try:
+        boot_st = BootInstall(journal).status()
+        if boot_st.get('profile') and isinstance(boot_st['profile'], dict):
+            active_boot_name = boot_st['profile'].get('name')
+    except Exception:
+        pass
+
+    if len(hosts) == 1 and (
+        hosts[0].stem.lower() == local_host
+        or (active_boot_name and hosts[0].stem == active_boot_name)
+    ):
         return manager.load(hosts[0], kind='host')
 
     if hosts:
-        active_boot_name = None
-        try:
-            boot_st = BootInstall(journal).status()
-            if boot_st.get('profile') and isinstance(boot_st['profile'], dict):
-                active_boot_name = boot_st['profile'].get('name')
-        except Exception:
-            pass
-        print(_style('\n检测到已有主机配置:', '1'))
-        default_idx = '1'
+        print(_style('\n检测到工作区中已有主机配置（可为本机配置或其他工控机的云端备份）:', '1'))
+        default_idx = '0'
         for idx, path in enumerate(hosts, 1):
-            tag = ' [当前开机固化]' if active_boot_name and path.stem == active_boot_name else ''
-            if tag:
+            tags = []
+            if active_boot_name and path.stem == active_boot_name:
+                tags.append('当前开机固化')
                 default_idx = str(idx)
-            print(f'  {idx}. {path.stem} ({path}){tag}')
+            elif path.stem.lower() == local_host and default_idx == '0':
+                tags.append('匹配本机主机名')
+                default_idx = str(idx)
+            suffix = f" [{' / '.join(tags)}]" if tags else ''
+            print(f'  {idx}. {path.stem} ({path}){suffix}')
         print('  0. 从模板新建本机配置')
         choice = _prompt('请选择编号', default_idx)
         if choice.isdigit():

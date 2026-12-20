@@ -10,11 +10,23 @@
 
 ## 1. 部署到新工控机
 
-> **注意**：若本地存在记录排查过程的敏感笔记（如 `X86主机实时性优化记录.md`），同步时务必排除；同时排除 `configs/hosts/`，避免把旧机器的硬件绑定拷到新工控机。
+### 方式 A：Git 克隆部署（推荐，工控机可联网时）
 
-### 方式 A：网络 `rsync` 增量同步（推荐）
+直接使用镜像地址克隆仓库到工控机（后续更新只需 `git pull`）：
 
-将 `<user>` 和 `<ipc-ip>` 替换为目标工控机用户名和 IP（例如 `sentry@192.168.1.91`）：
+```bash
+git clone https://githubproxy.cc/https://github.com/LweiH219/robot-rt.git ~/robot-rt
+cd ~/robot-rt
+```
+
+> 如果工控机之前已克隆过，日常同步最新代码只需：
+> ```bash
+> cd ~/robot-rt && git pull
+> ```
+
+### 方式 B：局域网 `rsync` 增量同步（工控机无外网或测试本地未提交改动时）
+
+将 `<user>` 和 `<ipc-ip>` 替换为目标工控机用户名和 IP（例如 `sentry@192.168.1.91`）；同步时排除 `.git`、`__pycache__`、`configs/hosts/` 及本地敏感笔记：
 
 ```bash
 rsync -avz \
@@ -26,7 +38,7 @@ rsync -avz \
   /home/liweihang/robot-rt/ <user>@<ipc-ip>:~/robot-rt/
 ```
 
-### 方式 B：U 盘离线打包拷贝
+### 方式 C：U 盘离线打包拷贝
 
 ```bash
 # 开发机打包
@@ -41,6 +53,10 @@ tar -czf robot-rt.tar.gz \
 # 工控机解压
 tar -xzf robot-rt.tar.gz -C ~
 ```
+
+### 方式 D：Agent 一键部署（内置 Workspace Skill）
+
+项目已内置 Antigravity / 通用 Agent 技能 [.agents/skills/robot-rt-deploy/SKILL.md](.agents/skills/robot-rt-deploy/SKILL.md)（支持 `git clone` 或零依赖 `rsync` 同步、异构网卡自适应调优及配置云端归档）。在支持 `.agents/skills/` 的 Agent 对话中直接给出目标工控机信息（例如「帮我把 robot-rt 部署到 `192.168.1.x`，用户 `xxx`，按低抖动方案调优并验证」），Agent 即可自动完成部署、调优、开机固化与验收。
 
 部署后先在工控机上确认环境正常（只读、零副作用）：
 
@@ -65,17 +81,17 @@ sudo python3 robot_rt.py menu
 - 若存在多个主机配置，菜单会自动标注 `[当前开机固化]` 并默认选中。
 - 菜单内按键说明：
 
-| 按键 | 功能 |
-| --- | --- |
+| 按键          | 功能                                                                                            |
+| ------------- | ----------------------------------------------------------------------------------------------- |
 | `1`–`17` | 切换对应优化项开关（实时显示 `已符合` / `已生效` / `待调整` / `待重启生效` / `阻塞`） |
-| `p` | 预览全部底层变更、阻塞项/注意事项及 SOEM `master_config.yaml` 配置片段 |
-| `a` | 事务式应用（本次启动生效；若启用第 17 项 `cpu_isolation` 会同步更新 GRUB） |
-| `v 5` | 回读核验并被动观测 5 秒网卡 IRQ 投递是否全部落在目标核 |
-| `r` | 按逆序安全回滚本次启动的运行时变更 |
-| `b` | 安装/更新 systemd 开机固化服务（修改配置后记得按 `b` 同步到开机固化） |
-| `u` | 停用并卸载开机固化服务（可选同时清理受控 GRUB 隔离文件） |
-| `c` | 修改布局（`split`/`shared`）、绑核 CPU、优先级、绑定网卡或高级参数 |
-| `q` | 退出菜单 |
+| `p`         | 预览全部底层变更、阻塞项/注意事项及 SOEM `master_config.yaml` 配置片段                        |
+| `a`         | 事务式应用（本次启动生效；若启用第 17 项 `cpu_isolation` 会同步更新 GRUB）                    |
+| `v 5`       | 回读核验并被动观测 5 秒网卡 IRQ 投递是否全部落在目标核                                          |
+| `r`         | 按逆序安全回滚本次启动的运行时变更                                                              |
+| `b`         | 安装/更新 systemd 开机固化服务（修改配置后记得按 `b` 同步到开机固化）                         |
+| `u`         | 停用并卸载开机固化服务（可选同时清理受控 GRUB 隔离文件）                                        |
+| `c`         | 修改布局（`split`/`shared`）、绑核 CPU、优先级、绑定网卡或高级参数                          |
+| `q`         | 退出菜单                                                                                        |
 
 ### 方式 B：脚本化 CLI（适合批量部署，均支持 `--json`）
 
@@ -100,6 +116,7 @@ sudo python3 robot_rt.py boot-install --host $(hostname)
 ```
 
 > **如果启用了第 17 项 `cpu_isolation`（GRUB 内核隔离）**：
+>
 > 1. 建议先在 `smt=on` 状态下执行 `apply`（保证 GRUB 完整隔离目标物理核及其 SMT 同胞核，如 `2-3`），再执行 `boot-install`。
 > 2. 重启工控机（`sudo reboot`）使内核参数生效；开机后 `robot-rt-boot.service` 会自动完成全部运行时调优。
 > 3. 重启后执行 `sudo python3 robot_rt.py status` 和 `sudo python3 robot_rt.py verify --observe 5` 确认全部生效。
@@ -128,12 +145,12 @@ sudo python3 robot_rt.py boot-remove --include-grub
 
 内置 4 套模板（位于 `configs/templates/`，详细字段说明见 [configs/README.md](configs/README.md)）：
 
-| 模板 | 布局 | 适用场景 | 需重启 |
-| --- | --- | --- | --- |
+| 模板                           | 布局               | 适用场景                                                                                                                     | 需重启                                            |
+| ------------------------------ | ------------------ | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
 | `ethercat-lowjitter`（推荐） | `shared`（同核） | **追求亚微秒级（≤ 1 us）抖动**：关 SMT/Turbo、锁频、禁深 C-state、网卡单队列+关流控+关合并、`IRQ FIFO 95`、内核降噪 | 可选（开启第 17 项 `cpu_isolation` 达最佳稳态） |
-| `ethercat-split` | `split`（分核） | 通用稳妥分核基线：SOEM 与网卡 IRQ/NAPI 分离在两个不同 P 核 | 否 |
-| `ethercat-shared` | `shared`（同核） | 轻量同核方案（核心数紧张时使用） | 否 |
-| `ethercat-isolated` | `split`（分核） | 在 `ethercat-split` 基础上默认启用 EPP 与 GRUB 整核隔离 | 是 |
+| `ethercat-split`             | `split`（分核）  | 通用稳妥分核基线：SOEM 与网卡 IRQ/NAPI 分离在两个不同 P 核                                                                   | 否                                                |
+| `ethercat-shared`            | `shared`（同核） | 轻量同核方案（核心数紧张时使用）                                                                                             | 否                                                |
+| `ethercat-isolated`          | `split`（分核）  | 在 `ethercat-split` 基础上默认启用 EPP 与 GRUB 整核隔离                                                                    | 是                                                |
 
 ### 两类典型硬件平台的实测最佳实践
 
@@ -190,25 +207,25 @@ sudo cyclictest -m -t 1 -p 80 -a 2 -i 1000 -D 10s -q
 
 ## 5. 支持的 17 项实时调优
 
-| 编号 | 作用域 | Key | 优化项 | 底层机制与核验 |
-| ---: | --- | --- | --- | --- |
-| 1 | 运行时 | `smt` | SMT 超线程控制 | `/sys/devices/system/cpu/smt/control`（若关闭会自动拦住位于非主同胞线程上的目标核） |
-| 2 | 运行时 | `link_up` | 专用网口 UP 保障 | `ip link set dev <iface> up`，确保驱动先完成 MSI/MSI-X IRQ 注册 |
-| 3 | 运行时 | `irqbalance` | `irqbalance` CPU 避让 | 自动向 `/etc/default/irqbalance` 写入 `IRQBALANCE_BANNED_CPULIST`（含同胞核）并重载服务 |
-| 4 | 运行时 | `turbo` | Intel Turbo 开关 | `/sys/devices/system/cpu/intel_pstate/no_turbo`（推荐关闭控温；或配合 `freq_lock` 锁固定频） |
-| 5 | 运行时 | `freq_lock` | CPU 最低频率锁定 | `cpufreq/policy*/scaling_min_freq`（可选 `max_khz`）锁定恒定频率，避免空闲降频到 400 MHz |
-| 6 | 运行时 | `epp` | Intel EPP 能效偏好 | `cpufreq/policy*/energy_performance_preference` |
-| 7 | 运行时 | `governor` | CPU 调频策略 | `cpufreq/policy*/scaling_governor`（默认设为 `performance`） |
-| 8 | 运行时 | `cstate` | 禁用 CPU 深度 C-state | `cpu*/cpuidle/state*/disable`（`scope="all"` + `max_cstate=0` 保持 POLL，消除百微秒唤醒与 Uncore 降频） |
-| 9 | 运行时 | `rt_throttling` | RT 调度带宽上限 | `/proc/sys/kernel/sched_rt_runtime_us`（默认不改，显式启用时附告警） |
-| 10 | 运行时 | `nic_queues` | 网卡合并队列数控制 | `ethtool -L <iface> combined 1`（单队列减少中断与缓存抖动，自动重绑新 IRQ；单中断网卡自动放行） |
-| 11 | 运行时 | `pause` | 关闭网卡流控 (Pause) | `ethtool -A <iface> autoneg off rx off tx off`（若 `RX/TX` 已为 `off` 则免刷 `autoneg`） |
-| 12 | 运行时 | `coalesce` | 关闭网卡中断合并 | `ethtool -C <iface> rx-usecs 0 [tx-usecs 0] [rx-frames 1] [adaptive-rx off]` |
-| 13 | 运行时 | `irq` | 网卡 IRQ 绑核 | `/proc/irq/<IRQ>/smp_affinity_list` + `effective_affinity_list` 子集语义核验，拒绝受管/共享 IRQ |
-| 14 | 运行时 | `irq_priority` | 网卡 IRQ 线程 FIFO 优先级 | 提升 `irq/<IRQ>-*` PREEMPT_RT 中断线程至高优先级（默认 `FIFO 95`；`IRQF_NO_THREAD` 驱动自动跳过） |
-| 15 | 运行时 | `napi` | Threaded NAPI 开关与调度 | `/sys/class/net/<iface>/threaded`（支持 `threaded=true` 绑核提权或 `threaded=false` 同核直通） |
-| 16 | 运行时 | `housekeeping` | 内核实时降噪 | `ktimers/<cpu>` 提至 `FIFO 85`、`vm.stat_interval=120`、关看门狗、非绑定 `workqueue`/`writeback` 移出实时核与隔离核 |
-| 17 | **需重启** | `cpu_isolation` | GRUB 内核 CPU 隔离 | 写入受控文件 `/etc/default/grub.d/90-robot-rt.cfg`（`isolcpus` / `nohz_full` / `rcu_nocbs` / 可选 `irqaffinity`、`iommu=pt`、`idle=poll`）并执行 `update-grub` |
+| 编号 | 作用域           | Key               | 优化项                    | 底层机制与核验                                                                                                                                                                 |
+| ---: | ---------------- | ----------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+|    1 | 运行时           | `smt`           | SMT 超线程控制            | `/sys/devices/system/cpu/smt/control`（若关闭会自动拦住位于非主同胞线程上的目标核）                                                                                          |
+|    2 | 运行时           | `link_up`       | 专用网口 UP 保障          | `ip link set dev <iface> up`，确保驱动先完成 MSI/MSI-X IRQ 注册                                                                                                              |
+|    3 | 运行时           | `irqbalance`    | `irqbalance` CPU 避让   | 自动向 `/etc/default/irqbalance` 写入 `IRQBALANCE_BANNED_CPULIST`（含同胞核）并重载服务                                                                                    |
+|    4 | 运行时           | `turbo`         | Intel Turbo 开关          | `/sys/devices/system/cpu/intel_pstate/no_turbo`（推荐关闭控温；或配合 `freq_lock` 锁固定频）                                                                               |
+|    5 | 运行时           | `freq_lock`     | CPU 最低频率锁定          | `cpufreq/policy*/scaling_min_freq`（可选 `max_khz`）锁定恒定频率，避免空闲降频到 400 MHz                                                                                   |
+|    6 | 运行时           | `epp`           | Intel EPP 能效偏好        | `cpufreq/policy*/energy_performance_preference`                                                                                                                              |
+|    7 | 运行时           | `governor`      | CPU 调频策略              | `cpufreq/policy*/scaling_governor`（默认设为 `performance`）                                                                                                               |
+|    8 | 运行时           | `cstate`        | 禁用 CPU 深度 C-state     | `cpu*/cpuidle/state*/disable`（`scope="all"` + `max_cstate=0` 保持 POLL，消除百微秒唤醒与 Uncore 降频）                                                                  |
+|    9 | 运行时           | `rt_throttling` | RT 调度带宽上限           | `/proc/sys/kernel/sched_rt_runtime_us`（默认不改，显式启用时附告警）                                                                                                         |
+|   10 | 运行时           | `nic_queues`    | 网卡合并队列数控制        | `ethtool -L <iface> combined 1`（单队列减少中断与缓存抖动，自动重绑新 IRQ；单中断网卡自动放行）                                                                              |
+|   11 | 运行时           | `pause`         | 关闭网卡流控 (Pause)      | `ethtool -A <iface> autoneg off rx off tx off`（若 `RX/TX` 已为 `off` 则免刷 `autoneg`）                                                                               |
+|   12 | 运行时           | `coalesce`      | 关闭网卡中断合并          | `ethtool -C <iface> rx-usecs 0 [tx-usecs 0] [rx-frames 1] [adaptive-rx off]`                                                                                                 |
+|   13 | 运行时           | `irq`           | 网卡 IRQ 绑核             | `/proc/irq/<IRQ>/smp_affinity_list` + `effective_affinity_list` 子集语义核验，拒绝受管/共享 IRQ                                                                            |
+|   14 | 运行时           | `irq_priority`  | 网卡 IRQ 线程 FIFO 优先级 | 提升 `irq/<IRQ>-*` PREEMPT_RT 中断线程至高优先级（默认 `FIFO 95`；`IRQF_NO_THREAD` 驱动自动跳过）                                                                        |
+|   15 | 运行时           | `napi`          | Threaded NAPI 开关与调度  | `/sys/class/net/<iface>/threaded`（支持 `threaded=true` 绑核提权或 `threaded=false` 同核直通）                                                                           |
+|   16 | 运行时           | `housekeeping`  | 内核实时降噪              | `ktimers/<cpu>` 提至 `FIFO 85`、`vm.stat_interval=120`、关看门狗、非绑定 `workqueue`/`writeback` 移出实时核与隔离核                                                  |
+|   17 | **需重启** | `cpu_isolation` | GRUB 内核 CPU 隔离        | 写入受控文件 `/etc/default/grub.d/90-robot-rt.cfg`（`isolcpus` / `nohz_full` / `rcu_nocbs` / 可选 `irqaffinity`、`iommu=pt`、`idle=poll`）并执行 `update-grub` |
 
 ---
 
@@ -232,9 +249,24 @@ sudo cyclictest -m -t 1 -p 80 -a 2 -i 1000 -D 10s -q
 
 ---
 
-## 7. 多台工控机配置共享与代码架构
+## 7. 多台工控机配置云端备份与代码架构
 
-详见 [configs/README.md](configs/README.md)。常用配置管理命令：
+详见 [configs/README.md](configs/README.md)。每台工控机优化验收通过后，建议将 `configs/hosts/<hostname>.json` 提交到 Git 仓库云端备份（文件仅含 PCI/MAC 硬件身份与实时调优参数，不含任何登录密码）：
+
+```bash
+# 方式 1：从工控机拉回开发机再提交推送
+scp <user>@<ipc-ip>:~/robot-rt/configs/hosts/<hostname>.json ./configs/hosts/
+git add configs/hosts/<hostname>.json
+git commit -m "Backup tuned host profile for <hostname>"
+git push origin main
+
+# 方式 2：若工控机本身是通过 git clone 部署且有推送权限，也可直接在工控机提交
+cd ~/robot-rt && git add configs/hosts/$(hostname).json && git commit -m "Backup $(hostname) profile" && git push
+```
+
+> 当 `configs/hosts/` 中备份了多台工控机配置时：`menu` 会自动匹配本机主机名或 `[当前开机固化]` 标记；在新工控机上首次打开 `menu` 时会默认选中 `0. 从模板新建本机配置`，不会误加载其他工控机的备份。
+
+常用配置管理命令：
 
 ```bash
 python3 robot_rt.py profile list
@@ -243,16 +275,16 @@ python3 robot_rt.py profile export ethercat-lowjitter /tmp/team-lowjitter.json
 python3 robot_rt.py profile import /tmp/team-lowjitter.json
 ```
 
-| 模块 | 职责 |
-| --- | --- |
-| `robot_rt.py`、`robot_rt_tool/cli.py` | 入口与脚本化 CLI（支持 `--json`） |
-| `robot_rt_tool/menu.py` | 纯标准库一屏中文交互菜单 |
-| `robot_rt_tool/profile.py` | 零依赖 JSON 模板与本机硬件绑定配置校验 |
-| `robot_rt_tool/planner.py` | 硬件探测、P/E+SMT 智能选核与 SOEM 配置片段生成 |
-| `robot_rt_tool/optimizations.py` | 17 项优化的统一注册表与实时合规状态评估 |
-| `robot_rt_tool/changes.py`、`linux.py` | Linux sysfs/procfs/ethtool/irqbalance/GRUB 读写原语 |
-| `robot_rt_tool/transaction.py`、`state.py` | 事务应用、异步回读收敛、被动 IRQ 核验、漂移保护回滚与审计日志 |
-| `robot_rt_tool/boot.py` | systemd 开机固化（`ExecStart` 重放 + `ExecStop` 自动回滚） |
+| 模块                                           | 职责                                                           |
+| ---------------------------------------------- | -------------------------------------------------------------- |
+| `robot_rt.py`、`robot_rt_tool/cli.py`      | 入口与脚本化 CLI（支持 `--json`）                            |
+| `robot_rt_tool/menu.py`                      | 纯标准库一屏中文交互菜单                                       |
+| `robot_rt_tool/profile.py`                   | 零依赖 JSON 模板与本机硬件绑定配置校验                         |
+| `robot_rt_tool/planner.py`                   | 硬件探测、P/E+SMT 智能选核与 SOEM 配置片段生成                 |
+| `robot_rt_tool/optimizations.py`             | 17 项优化的统一注册表与实时合规状态评估                        |
+| `robot_rt_tool/changes.py`、`linux.py`     | Linux sysfs/procfs/ethtool/irqbalance/GRUB 读写原语            |
+| `robot_rt_tool/transaction.py`、`state.py` | 事务应用、异步回读收敛、被动 IRQ 核验、漂移保护回滚与审计日志  |
+| `robot_rt_tool/boot.py`                      | systemd 开机固化（`ExecStart` 重放 + `ExecStop` 自动回滚） |
 
 运行单元测试（零外部依赖，使用临时目录模拟 sysfs/procfs/GRUB/systemd）：
 

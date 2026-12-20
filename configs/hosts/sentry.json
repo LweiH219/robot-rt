@@ -1,0 +1,103 @@
+{
+  "schema_version": 1,
+  "kind": "host",
+  "name": "sentry",
+  "template": "ethercat-lowjitter",
+  "description": "基于模板 ethercat-lowjitter 在 sentry 上生成",
+  "layout": "shared",
+  "soem_cpu": 2,
+  "net_cpu": 2,
+  "soem_priority": 40,
+  "napi_priority": 45,
+  "interface": {
+    "name": "enp46s0",
+    "pci_address": "0000:2e:00.0",
+    "permanent_mac": "e0:51:d8:22:ad:9a",
+    "device_path": "/sys/devices/pci0000:00/0000:00:1d.1/0000:2e:00.0",
+    "vendor_id": "0x8086",
+    "device_id": "0x125c"
+  },
+  "optimizations": {
+    "link_up": {
+      "enabled": true
+    },
+    "governor": {
+      "enabled": true,
+      "value": "performance",
+      "scope": "rt_cpus"
+    },
+    "turbo": {
+      "enabled": true,
+      "disabled": true
+    },
+    "freq_lock": {
+      "enabled": true,
+      "mode": "base",
+      "scope": "rt_cpus"
+    },
+    "cstate": {
+      "enabled": true,
+      "max_cstate": 0,
+      "scope": "all"
+    },
+    "nic_queues": {
+      "enabled": true,
+      "combined": 1
+    },
+    "pause": {
+      "enabled": true,
+      "autoneg": false,
+      "rx": false,
+      "tx": false
+    },
+    "coalesce": {
+      "enabled": true,
+      "rx_usecs": 0,
+      "rx_frames": 1,
+      "adaptive_rx": false,
+      "tx_usecs": 0
+    },
+    "irq": {
+      "enabled": true
+    },
+    "irq_priority": {
+      "enabled": true,
+      "priority": 95
+    },
+    "napi": {
+      "enabled": true,
+      "threaded": false
+    },
+    "epp": {
+      "enabled": true,
+      "value": "performance",
+      "scope": "rt_cpus"
+    },
+    "smt": {
+      "enabled": true,
+      "enabled_state": false
+    },
+    "rt_throttling": {
+      "enabled": false,
+      "runtime_us": -1
+    },
+    "irqbalance": {
+      "enabled": true
+    },
+    "housekeeping": {
+      "enabled": true,
+      "ktimers_priority": 85,
+      "vm_stat_interval": 120,
+      "disable_watchdog": true,
+      "isolate_workqueue": true
+    },
+    "cpu_isolation": {
+      "enabled": true,
+      "mode": "rt_cores",
+      "nohz_full": true,
+      "rcu_nocbs": true,
+      "irqaffinity": true,
+      "iommu_pt": true
+    }
+  }
+}
