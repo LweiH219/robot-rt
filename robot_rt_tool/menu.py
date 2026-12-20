@@ -113,7 +113,7 @@ def _confirm(question):
     return ans in {'y', 'yes'}
 
 
-def _pick_or_init_host(host, manager, initial_ref=None):
+def _pick_or_init_host(host, journal, manager, initial_ref=None):
     if initial_ref:
         return manager.load(initial_ref, kind='host')
 
@@ -123,11 +123,22 @@ def _pick_or_init_host(host, manager, initial_ref=None):
         return manager.load(hosts[0], kind='host')
 
     if hosts:
+        active_boot_name = None
+        try:
+            boot_st = BootInstall(journal).status()
+            if boot_st.get('profile') and isinstance(boot_st['profile'], dict):
+                active_boot_name = boot_st['profile'].get('name')
+        except Exception:
+            pass
         print(_style('\n检测到已有主机配置:', '1'))
+        default_idx = '1'
         for idx, path in enumerate(hosts, 1):
-            print(f'  {idx}. {path.stem} ({path})')
+            tag = ' [当前开机固化]' if active_boot_name and path.stem == active_boot_name else ''
+            if tag:
+                default_idx = str(idx)
+            print(f'  {idx}. {path.stem} ({path}){tag}')
         print('  0. 从模板新建本机配置')
-        choice = _prompt('请选择编号', '1')
+        choice = _prompt('请选择编号', default_idx)
         if choice.isdigit():
             num = int(choice)
             if 1 <= num <= len(hosts):
@@ -235,7 +246,7 @@ def run_menu(host, journal, manager, *, host_ref=None, allow_non_rt=False):
     if not sys.stdin.isatty():
         raise TuningError('交互菜单需要 TTY 终端，通过 SSH 执行请加 -t，或改用 CLI 子命令')
 
-    profile_path, profile = _pick_or_init_host(host, manager, initial_ref=host_ref)
+    profile_path, profile = _pick_or_init_host(host, journal, manager, initial_ref=host_ref)
     boot_mgr = BootInstall(journal)
 
     while True:

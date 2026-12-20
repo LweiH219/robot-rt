@@ -790,6 +790,15 @@ class RobotRTTests(unittest.TestCase):
                 self.assertEqual((fx.sys / 'devices/system/cpu/cpufreq/policy2/scaling_max_freq').read_text().strip(), '3600000')
                 self.assertEqual((fx.sys / 'devices/system/cpu/cpufreq/policy2/scaling_min_freq').read_text().strip(), '3600000')
 
+                # Simulate post-reboot state where isolcpus=2-3 is active and smt=off offlined secondary siblings 1,3,5,7
+                _put(fx.sys / 'devices/system/cpu/isolated', '2-3\n')
+                _put(fx.sys / 'devices/system/cpu/online', '0,2,4,6,8-9\n')
+                _put(fx.sys / 'devices/system/cpu/cpu2/topology/thread_siblings_list', '2\n')
+                with patch('robot_rt_tool.linux.os.sched_getaffinity', return_value={0, 4, 6, 8, 9}):
+                    post_plan, _ = create_plan(fx.host, profile)
+                self.assertEqual(post_plan['blockers'], [])
+                self.assertEqual(post_plan['item_status']['cpu_isolation']['status'], '已生效')
+
 
 if __name__ == '__main__':
     unittest.main()

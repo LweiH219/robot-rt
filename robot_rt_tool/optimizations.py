@@ -667,6 +667,8 @@ def plan_cpu_isolation(ctx):
         ctx.block(f"GRUB 配置文件 {grub['path']} 非 robot-rt 创建，拒绝覆盖")
         return
     online = {row['cpu'] for row in ctx.report['topology'] if row['online']}
+    offline = {row['cpu'] for row in ctx.report['topology'] if not row['online']}
+    possible = set(ctx.report.get('possible_cpus') or (online | offline))
     if cfg.get('mode', 'rt_cores') == 'custom' and 'cpus' in cfg:
         target_cpus = sorted(cpu_set(cfg['cpus']))
     else:
@@ -676,19 +678,25 @@ def plan_cpu_isolation(ctx):
         for cpu in ctx.target_rt_cpus():
             row = topo_by_cpu.get(cpu)
             iso.update(row['siblings'] if row and row['siblings'] else [cpu])
+        # When SMT is currently off, secondary siblings are offline and absent from siblings_list;
+        # preserve already-configured offline siblings in our managed GRUB drop-in.
+        if grub.get('managed') and grub.get('configured_cpus'):
+            configured = set(grub['configured_cpus'])
+            if iso.issubset(configured) and (configured - iso).issubset(offline):
+                iso = configured
         target_cpus = sorted(iso)
     if not target_cpus:
         ctx.block('GRUB CPU 隔离目标不能为空')
         return
-    if set(target_cpus) - online:
-        ctx.block(f'GRUB 隔离列表包含离线或不存在的 CPU: {sorted(set(target_cpus) - online)}')
+    if set(target_cpus) - (online | offline):
+        ctx.block(f'GRUB 隔离列表包含不存在的 CPU: {sorted(set(target_cpus) - (online | offline))}')
         return
     if len(online - set(target_cpus)) < 1:
         ctx.block('GRUB 隔离不能占满全部在线 CPU，至少需保留 1 个系统管理核（建议保留 CPU0）')
         return
     if 0 in target_cpus:
         ctx.warn('隔离列表包含 CPU0，部分系统中断与内核线程默认依赖 CPU0，建议改用其他物理核')
-    irqaffinity_cpus = sorted(online - set(target_cpus)) if cfg.get('irqaffinity', True) else None
+    irqaffinity_cpus = sorted(possible - set(target_cpus)) if cfg.get('irqaffinity', True) else None
     desired_content = ctx.host.render_grub_dropin(
         target_cpus,
         nohz_full=cfg.get('nohz_full', True),
@@ -697,7 +705,8 @@ def plan_cpu_isolation(ctx):
         iommu_pt=cfg.get('iommu_pt', False),
         idle_poll=cfg.get('idle_poll', False),
     )
-    current_content = optional(ctx.host.grub_dropin_path()) if grub['present'] else None
+    grub_path = ctx.host.grub_dropin_path()
+    current_content = grub_path.read_text(encoding='utf-8') if grub_path.is_file() else None
     ctx.plan['isolation_cpus'] = target_cpus
     ctx.add({
         'kind': 'grub_isolation',
