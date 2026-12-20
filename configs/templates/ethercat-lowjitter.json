@@ -84,7 +84,9 @@
       "enabled": false,
       "mode": "rt_cores",
       "nohz_full": true,
-      "rcu_nocbs": true
+      "rcu_nocbs": true,
+      "irqaffinity": true,
+      "iommu_pt": true
     }
   }
 }

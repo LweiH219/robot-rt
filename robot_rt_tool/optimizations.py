@@ -47,12 +47,15 @@ class PlanningContext:
 
     def target_cpu_set(self, cfg, default_scope='rt_cpus'):
         scope = cfg.get('scope', default_scope)
-        online = {row['cpu'] for row in self.report['topology'] if row['online'] and row['allowed']}
+        online = {
+            row['cpu'] for row in self.report['topology']
+            if row['online'] and (row['allowed'] or row.get('isolated'))
+        }
         if scope == 'all':
             if self.opts['smt'].get('enabled') and not self.opts['smt'].get('enabled_state', False):
                 online = {
                     row['cpu'] for row in self.report['topology']
-                    if row['online'] and row['allowed']
+                    if row['online'] and (row['allowed'] or row.get('isolated'))
                     and (not row['siblings'] or row['cpu'] == min(row['siblings']))
                 }
             return sorted(online)
@@ -121,7 +124,10 @@ def plan_governor(ctx):
     cfg = ctx.opts['governor']
     desired = cfg.get('value', 'performance')
     target = set(ctx.target_cpu_set(cfg, default_scope='rt_cpus'))
-    online = {row['cpu'] for row in ctx.report['topology'] if row['online'] and row['allowed']}
+    online = {
+        row['cpu'] for row in ctx.report['topology']
+        if row['online'] and (row['allowed'] or row.get('isolated'))
+    }
     missing = sorted(target - online)
     if missing:
         ctx.block(f'Governor 目标 CPU 不可用或离线: {format_cpu_list(missing)}')
@@ -194,7 +200,10 @@ def plan_freq_lock(ctx):
     cfg = ctx.opts['freq_lock']
     mode = cfg.get('mode', 'base')
     target_cpus = set(ctx.target_cpu_set(cfg, default_scope='rt_cpus'))
-    online = {row['cpu'] for row in ctx.report['topology'] if row['online'] and row['allowed']}
+    online = {
+        row['cpu'] for row in ctx.report['topology']
+        if row['online'] and (row['allowed'] or row.get('isolated'))
+    }
     missing = sorted(target_cpus - online)
     if missing:
         ctx.block(f'锁频目标 CPU 不可用或离线: {format_cpu_list(missing)}')
@@ -651,10 +660,13 @@ def plan_cpu_isolation(ctx):
         return
     if 0 in target_cpus:
         ctx.warn('隔离列表包含 CPU0，部分系统中断与内核线程默认依赖 CPU0，建议改用其他物理核')
+    irqaffinity_cpus = sorted(online - set(target_cpus)) if cfg.get('irqaffinity', True) else None
     desired_content = ctx.host.render_grub_dropin(
         target_cpus,
         nohz_full=cfg.get('nohz_full', True),
         rcu_nocbs=cfg.get('rcu_nocbs', True),
+        irqaffinity_cpus=irqaffinity_cpus,
+        iommu_pt=cfg.get('iommu_pt', False),
     )
     current_content = optional(ctx.host.grub_dropin_path()) if grub['present'] else None
     ctx.plan['isolation_cpus'] = target_cpus

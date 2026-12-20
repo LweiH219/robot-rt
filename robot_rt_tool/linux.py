@@ -694,16 +694,22 @@ class Linux:
             'cmdline_has_isolcpus': 'isolcpus=' in cmdline,
             'cmdline_has_nohz_full': 'nohz_full=' in cmdline,
             'cmdline_has_rcu_nocbs': 'rcu_nocbs=' in cmdline,
+            'cmdline_has_irqaffinity': 'irqaffinity=' in cmdline,
+            'cmdline_has_iommu_pt': 'iommu=pt' in cmdline,
             'update_grub_available': bool(shutil.which('update-grub') or shutil.which('grub-mkconfig')),
         }
 
-    def render_grub_dropin(self, cpus, nohz_full=True, rcu_nocbs=True):
+    def render_grub_dropin(self, cpus, nohz_full=True, rcu_nocbs=True, irqaffinity_cpus=None, iommu_pt=False):
         cpulist = format_cpu_list(cpus)
         params = [f'isolcpus=managed_irq,domain,{cpulist}']
         if nohz_full:
             params.append(f'nohz_full={cpulist}')
         if rcu_nocbs:
             params.append(f'rcu_nocbs={cpulist}')
+        if irqaffinity_cpus:
+            params.append(f'irqaffinity={format_cpu_list(irqaffinity_cpus)}')
+        if iommu_pt:
+            params.append('iommu=pt')
         joined = ' '.join(params)
         return (
             f'{GRUB_MANAGED_HEADER}\n'

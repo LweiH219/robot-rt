@@ -41,7 +41,14 @@ def default_optimizations():
             'disable_watchdog': True,
             'isolate_workqueue': True,
         },
-        'cpu_isolation': {'enabled': False, 'mode': 'rt_cores', 'nohz_full': True, 'rcu_nocbs': True},
+        'cpu_isolation': {
+            'enabled': False,
+            'mode': 'rt_cores',
+            'nohz_full': True,
+            'rcu_nocbs': True,
+            'irqaffinity': True,
+            'iommu_pt': False,
+        },
     }
 
 
@@ -209,7 +216,11 @@ def validate_optimizations(opts, where='optimizations'):
             if 'configured_externally' in cfg:
                 _check_bool(cfg['configured_externally'], f'{where}.irqbalance.configured_externally')
         elif key == 'cpu_isolation':
-            _check_unknown(cfg, {'enabled', 'mode', 'cpus', 'nohz_full', 'rcu_nocbs'}, f'{where}.{key}')
+            _check_unknown(
+                cfg,
+                {'enabled', 'mode', 'cpus', 'nohz_full', 'rcu_nocbs', 'irqaffinity', 'iommu_pt'},
+                f'{where}.{key}',
+            )
             if 'mode' in cfg and cfg['mode'] not in {'rt_cores', 'custom'}:
                 raise TuningError(f'{where}.cpu_isolation.mode 必须为 rt_cores 或 custom')
             if 'cpus' in cfg:
@@ -222,6 +233,10 @@ def validate_optimizations(opts, where='optimizations'):
                 _check_bool(cfg['nohz_full'], f'{where}.cpu_isolation.nohz_full')
             if 'rcu_nocbs' in cfg:
                 _check_bool(cfg['rcu_nocbs'], f'{where}.cpu_isolation.rcu_nocbs')
+            if 'irqaffinity' in cfg:
+                _check_bool(cfg['irqaffinity'], f'{where}.cpu_isolation.irqaffinity')
+            if 'iommu_pt' in cfg:
+                _check_bool(cfg['iommu_pt'], f'{where}.cpu_isolation.iommu_pt')
 
 
 def validate_profile(data, where='<profile>'):

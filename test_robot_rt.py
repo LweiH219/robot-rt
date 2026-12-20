@@ -502,6 +502,7 @@ class RobotRTTests(unittest.TestCase):
                 self.assertIn('isolcpus=managed_irq,domain,2-5', grub_text)
                 self.assertIn('nohz_full=2-5', grub_text)
                 self.assertIn('rcu_nocbs=2-5', grub_text)
+                self.assertIn('irqaffinity=0-1,6-9', grub_text)
                 self.assertTrue(any(cmd[0] == 'update-grub' for cmd in fx.commands))
 
                 # Simulate reboot where kernel now reports isolated 2-5
@@ -741,11 +742,14 @@ class RobotRTTests(unittest.TestCase):
                 self.assertEqual((fx.proc / 'sys/vm/stat_interval').read_text().strip(), '1')
                 self.assertEqual((fx.sys / 'devices/virtual/workqueue/cpumask').read_text().strip(), '3ff')
 
-                # Boot install + boot_apply must succeed cleanly on restored host
+                # Boot install + boot_apply must succeed cleanly even after isolcpus reboot
+                # (where systemd's default sched_getaffinity excludes isolated CPUs 2-3)
                 plan2, _ = create_plan(fx.host, profile)
                 boot_mgr = BootInstall(fx.journal, runner=fx._runner, root=root)
                 boot_mgr.install(profile, plan2)
-                ba = boot_apply(fx.host, fx.journal, boot_mgr.profile_path)
+                _put(fx.sys / 'devices/system/cpu/isolated', '2-3\n')
+                with patch('robot_rt_tool.linux.os.sched_getaffinity', return_value={0, 1, 4, 5, 6, 7, 8, 9}):
+                    ba = boot_apply(fx.host, fx.journal, boot_mgr.profile_path)
                 self.assertTrue(ba['ok'])
                 self.assertEqual(fx.channels_state['combined'], '1')
                 self.assertEqual(fx.kernel_tasks[544]['priority'], 95)

@@ -15,7 +15,10 @@ from .state import TuningError
 
 def choose_cpus(topology, layout='split', soem_cpu=None, net_cpu=None):
     """Select real-time CPU(s) avoiding E-cores, CPU0, and SMT sibling contention."""
-    candidates = {row['cpu']: row for row in topology if row['online'] and row['allowed'] and row['siblings']}
+    candidates = {
+        row['cpu']: row for row in topology
+        if row['online'] and (row['allowed'] or row.get('isolated')) and row['siblings']
+    }
     if not candidates:
         raise TuningError('未检测到可用的在线逻辑 CPU')
 
