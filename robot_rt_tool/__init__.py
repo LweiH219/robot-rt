@@ -1,1 +1,1 @@
-"""Robot-RT Linux host configuration toolkit."""
+"""Robot-RT: zero-dependency real-time tuning, verification and boot persistence."""

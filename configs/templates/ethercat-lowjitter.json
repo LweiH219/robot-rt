@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "kind": "template",
+  "name": "ethercat-lowjitter",
+  "description": "极低抖动同核方案（实测 1.0 us 级）：关闭 SMT/Turbo，锁定实时核基准频率并禁用深度 C-state，网卡单队列+关流控+关中断合并+threaded=0，IRQ 线程 FIFO 95 与 SOEM FIFO 40 同核免跨核锁竞争，并启用内核降噪（ktimers/看门狗/workqueue）。",
+  "layout": "shared",
+  "soem_priority": 40,
+  "napi_priority": 45,
+  "optimizations": {
+    "smt": {
+      "enabled": true,
+      "enabled_state": false
+    },
+    "link_up": {
+      "enabled": true
+    },
+    "irqbalance": {
+      "enabled": true
+    },
+    "governor": {
+      "enabled": true,
+      "value": "performance",
+      "scope": "rt_cpus"
+    },
+    "epp": {
+      "enabled": true,
+      "value": "performance",
+      "scope": "rt_cpus"
+    },
+    "turbo": {
+      "enabled": true,
+      "disabled": true
+    },
+    "freq_lock": {
+      "enabled": true,
+      "mode": "base",
+      "scope": "rt_cpus"
+    },
+    "cstate": {
+      "enabled": true,
+      "max_cstate": 0,
+      "scope": "all"
+    },
+    "rt_throttling": {
+      "enabled": false,
+      "runtime_us": -1
+    },
+    "nic_queues": {
+      "enabled": true,
+      "combined": 1
+    },
+    "pause": {
+      "enabled": true,
+      "autoneg": false,
+      "rx": false,
+      "tx": false
+    },
+    "coalesce": {
+      "enabled": true,
+      "rx_usecs": 0,
+      "tx_usecs": 0,
+      "rx_frames": 1,
+      "adaptive_rx": false
+    },
+    "irq": {
+      "enabled": true
+    },
+    "irq_priority": {
+      "enabled": true,
+      "priority": 95
+    },
+    "napi": {
+      "enabled": true,
+      "threaded": false
+    },
+    "housekeeping": {
+      "enabled": true,
+      "ktimers_priority": 85,
+      "vm_stat_interval": 120,
+      "disable_watchdog": true,
+      "isolate_workqueue": true
+    },
+    "cpu_isolation": {
+      "enabled": false,
+      "mode": "rt_cores",
+      "nohz_full": true,
+      "rcu_nocbs": true
+    }
+  }
+}

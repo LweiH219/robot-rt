@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "kind": "template",
+  "name": "ethercat-isolated",
+  "description": "深度隔离分核方案：在 ethercat-split 基础上启用 EPP=performance 与 GRUB 整核隔离（含 SMT 同胞核，需重启生效）。",
+  "layout": "split",
+  "soem_priority": 40,
+  "napi_priority": 90,
+  "optimizations": {
+    "link_up": {
+      "enabled": true
+    },
+    "governor": {
+      "enabled": true,
+      "value": "performance",
+      "scope": "rt_cpus"
+    },
+    "turbo": {
+      "enabled": true,
+      "disabled": true
+    },
+    "coalesce": {
+      "enabled": true,
+      "rx_usecs": 0,
+      "rx_frames": 1,
+      "adaptive_rx": false
+    },
+    "irq": {
+      "enabled": true
+    },
+    "napi": {
+      "enabled": true
+    },
+    "epp": {
+      "enabled": true,
+      "value": "performance",
+      "scope": "rt_cpus"
+    },
+    "smt": {
+      "enabled": false,
+      "enabled_state": false
+    },
+    "rt_throttling": {
+      "enabled": false,
+      "runtime_us": -1
+    },
+    "irqbalance": {
+      "enabled": true
+    },
+    "cpu_isolation": {
+      "enabled": true,
+      "mode": "rt_cores",
+      "nohz_full": true,
+      "rcu_nocbs": true
+    }
+  }
+}
