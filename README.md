@@ -184,6 +184,7 @@ sudo taskset -c 2 chrt -f 40 ./build/ecat2can_master <iface> looplat 1 3 30 1000
 ```
 
 > 建议实时控制程序进程内调用 `mlockall(MCL_CURRENT | MCL_FUTURE)`，防止冷启动或长跑时发生缺页尖刺。
+> 若在 Docker / VS Code DevContainer 中开发并运行实时控制节点，请务必按 [docs/DEVCONTAINER_RT_GUIDE.md](docs/DEVCONTAINER_RT_GUIDE.md) 检查 `devcontainer.json` 的 `runArgs`（`--network=host`、`--ipc=host`、`--ulimit=rtprio=99`、`--ulimit=memlock=-1:-1`，且**不要**给全容器加 `--cpuset-cpus=2`）。
 
 ### 4.2 系统侧快速核验命令
 

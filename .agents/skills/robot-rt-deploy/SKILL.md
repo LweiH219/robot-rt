@@ -145,7 +145,9 @@ sudo python3 robot_rt.py verify --observe 5         # 期望 核验结果: 通�
        > configs/hosts/<hostname>.json
      ```
    - 提示用户按需提交并推送到 Git 云端备份（`git add configs/hosts/<hostname>.json && git commit -m "Backup <hostname> RT profile" && git push origin main`）；除非用户明确要求，不要擅自执行 `git push`。
-3. **清理临时残留与权限**：
+3. **检查目标机业务 DevContainer 配置（可选）**：
+   - 若目标工控机存在业务仓库 `.devcontainer/devcontainer.json`，可对照 [docs/DEVCONTAINER_RT_GUIDE.md](../../../docs/DEVCONTAINER_RT_GUIDE.md) 核查是否已配置 `--network=host`、`--ipc=host`、`--ulimit=rtprio=99`、`--ulimit=memlock=-1:-1`（且未误设 `--cpuset-cpus=2`），发现缺失时提醒用户或经确认后代为补齐。
+4. **清理临时残留与权限**：
    - 删除 `/tmp` 下测试产生的 CSV/脚本；
    - 清理 `~/robot-rt` 内 `sudo` 产生的 `__pycache__` 并恢复属主：
      ```bash
